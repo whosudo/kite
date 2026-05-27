@@ -1785,6 +1785,13 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
     return blocks.ifEmpty { listOf(MarkdownBlock.Text(markdown)) }
 }
 
+private val latexInlineRegex = Regex("""\$[^$]*?[\\^_{}][^$]*?\$""")
+private val latexBlockRegex = Regex("""\$\$[\s\S]+?\$\$""")
+
+private fun looksLikeLatex(text: String): Boolean {
+    return latexBlockRegex.containsMatchIn(text) || latexInlineRegex.containsMatchIn(text)
+}
+
 @Composable
 fun InlineMarkdownCell(
     markdown: String,
@@ -1793,12 +1800,12 @@ fun InlineMarkdownCell(
     modifier: Modifier = Modifier,
     maxLines: Int = 5
 ) {
-    // 检测是否包含 $$...$$ 公式
+    // 检测是否包含 LaTeX 公式（避免将 $100 等货币符号误判为公式）
     val hasBlockLatex = markdown.contains("$$")
-    val hasInlineLatex = !hasBlockLatex && markdown.contains('$')
+    val hasInlineLatex = !hasBlockLatex && looksLikeLatex(markdown)
 
-    if (hasBlockLatex) {
-        // 表格单元格中的 $$ 公式 → 用 KaTeX 渲染
+    if (hasBlockLatex || hasInlineLatex) {
+        // 表格单元格中的 LaTeX 公式 → 用 KaTeX 渲染
         InlineLatexCell(markdown = markdown, modifier = modifier, maxLines = maxLines)
     } else {
         val context = LocalContext.current
@@ -1852,8 +1859,8 @@ private fun InlineLatexCell(
         <!DOCTYPE html><html><head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-        <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+        <link rel="stylesheet" href="katex.min.css">
+        <script src="katex.min.js"></script>
         <style>
         *{margin:0;padding:0}body{background:transparent;padding:4px 8px;font-size:14px;
         overflow-x:auto;overflow-y:hidden;line-height:1.5}
@@ -1885,11 +1892,11 @@ private fun InlineLatexCell(
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                loadDataWithBaseURL("https://cdn.jsdelivr.net/", html, "text/html", "UTF-8", null)
+                loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
             }
         },
         update = { webView ->
-            webView.loadDataWithBaseURL("https://cdn.jsdelivr.net/", html, "text/html", "UTF-8", null)
+            webView.loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
         },
         modifier = modifier.heightIn(min = 30.dp, max = 120.dp)
     )
@@ -2065,8 +2072,8 @@ fun LatexBlock(
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
-        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-        <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+        <link rel="stylesheet" href="katex.min.css">
+        <script src="katex.min.js"></script>
         <style>
         * { margin:0; padding:0; box-sizing:border-box; }
         body { background:transparent; padding:16px; overflow-x:auto; overflow-y:hidden;
@@ -2116,7 +2123,7 @@ fun LatexBlock(
                         }
                     }
                     loadDataWithBaseURL(
-                        "https://cdn.jsdelivr.net/",
+                        "file:///android_asset/katex/",
                         html,
                         "text/html",
                         "UTF-8",
@@ -2126,7 +2133,7 @@ fun LatexBlock(
             },
             update = { webView ->
                 webView.loadDataWithBaseURL(
-                    "https://cdn.jsdelivr.net/",
+                    "file:///android_asset/katex/",
                     html,
                     "text/html",
                     "UTF-8",
