@@ -33,8 +33,9 @@ suspend fun streamChat(
     onChunk: (content: String, reasoning: String) -> Unit,
     onError: (String) -> Unit
 ) = withContext(Dispatchers.IO) {
+    var response: okhttp3.Response? = null
+    var reader: java.io.BufferedReader? = null
     try {
-        // 构建消息列表（支持多模态图片）
         val apiMessages = mutableListOf<Map<String, Any>>()
         if (systemPrompt.isNotBlank()) {
             apiMessages.add(mapOf("role" to "system", "content" to systemPrompt))
@@ -43,7 +44,6 @@ suspend fun streamChat(
             if (msg.role != "system" && msg.role != "search" && msg.role != "link") {
                 val imageAttachments = msg.attachments.filter { it.isImage && it.base64Data.isNotEmpty() }
                 if (imageAttachments.isNotEmpty()) {
-                    // 多模态格式：content 数组
                     val parts = mutableListOf<Map<String, Any>>()
                     if (msg.content.isNotEmpty()) {
                         parts.add(mapOf("type" to "text", "text" to msg.content))
@@ -62,45 +62,41 @@ suspend fun streamChat(
             }
         }
 
-        // 构建请求体（用 JsonObject 灵活添加参数）
         val body = JsonObject().apply {
             addProperty("model", model)
             add("messages", gson.toJsonTree(apiMessages))
             addProperty("stream", true)
             addProperty("temperature", temperature)
             if (maxTokens > 0) addProperty("max_tokens", maxTokens)
-
-            // 思考模式：兼容不同格式
             if (thinkingMode != ThinkingMode.OFF) {
                 addProperty("enable_thinking", true)
             }
         }
 
         val request = Request.Builder()
-            .url("${baseUrl.removeSuffix("/")}/v1/chat/completions")
+            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON))
             .build()
 
-        val response = httpClient.newCall(request).execute()
+        response = httpClient.newCall(request).execute()
 
         if (!response.isSuccessful) {
-            val errorBody = response.body?.string() ?: "Unknown error"
-            onError("API 错误 (${response.code}): $errorBody")
+            val errorBody = response?.body?.string() ?: "Unknown error"
+            onError("API 错误 (${response!!.code}): $errorBody")
             return@withContext
         }
 
-        val responseBody = response.body ?: run {
+        val responseBody = response?.body ?: run {
             onError("响应体为空")
             return@withContext
         }
 
-        // 逐行读取 SSE 流
-        val reader = responseBody.charStream().buffered()
+        reader = responseBody.charStream().buffered()
 
         while (true) {
-            val line = reader.readLine() ?: break
+            val line = reader!!.readLine() ?: break
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
 
@@ -119,16 +115,19 @@ suspend fun streamChat(
                             onChunk(content, reasoning)
                         }
                     }
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    throw kotlinx.coroutines.CancellationException()
                 } catch (_: Exception) {
-                    // 跳过解析失败的行
                 }
             }
         }
-
-        reader.close()
-        response.close()
+    } catch (_: kotlinx.coroutines.CancellationException) {
+        throw kotlinx.coroutines.CancellationException()
     } catch (e: Exception) {
         onError("连接失败: ${e.message}")
+    } finally {
+        try { reader?.close() } catch (_: Exception) {}
+        try { response?.close() } catch (_: Exception) {}
     }
 }
 
@@ -184,20 +183,23 @@ suspend fun testModel(
         }
 
         val request = Request.Builder()
-            .url("${baseUrl.removeSuffix("/")}/v1/chat/completions")
+            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON))
             .build()
 
         val response = testClient.newCall(request).execute()
-
-        if (response.isSuccessful) {
-            TestResult(model, true, "可用")
-        } else {
-            val error = response.body?.string() ?: ""
-            val msg = if (error.length > 80) error.take(80) + "..." else error
-            TestResult(model, false, "错误 ${response.code}: $msg")
+        try {
+            if (response.isSuccessful) {
+                TestResult(model, true, "可用")
+            } else {
+                val error = response.body?.string() ?: ""
+                val msg = if (error.length > 80) error.take(80) + "..." else error
+                TestResult(model, false, "错误 ${response.code}: $msg")
+            }
+        } finally {
+            response.close()
         }
     } catch (e: java.net.SocketTimeoutException) {
         TestResult(model, false, "超时 (>10s)")
@@ -213,7 +215,7 @@ suspend fun searchWeb(
     config: SearchConfig
 ): List<SearchResult> = withContext(Dispatchers.IO) {
     try {
-        val url = "${config.instanceUrl.removeSuffix("/")}/search?" +
+        val url = "${config.instanceUrl.trimEnd('/')}/search?" +
                 "q=${java.net.URLEncoder.encode(query, "UTF-8")}" +
                 "&format=json&pageno=1"
 
@@ -223,27 +225,30 @@ suspend fun searchWeb(
             .get()
             .build()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+        val client = httpClient.newBuilder()
             .readTimeout(15, TimeUnit.SECONDS)
             .build()
 
         val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return@withContext emptyList()
+        try {
+            if (!response.isSuccessful) return@withContext emptyList()
 
-        val body = response.body?.string() ?: return@withContext emptyList()
-        val json = gson.fromJson(body, com.google.gson.JsonObject::class.java)
-        val results = json.getAsJsonArray("results") ?: return@withContext emptyList()
+            val body = response.body?.string() ?: return@withContext emptyList()
+            val json = gson.fromJson(body, com.google.gson.JsonObject::class.java)
+            val results = json.getAsJsonArray("results") ?: return@withContext emptyList()
 
-        results.take(config.resultCount).mapNotNull { item ->
-            try {
-                val obj = item.asJsonObject
-                SearchResult(
-                    title = obj.get("title")?.asString ?: "",
-                    url = obj.get("url")?.asString ?: "",
-                    content = obj.get("content")?.asString ?: ""
-                )
-            } catch (_: Exception) { null }
+            results.take(config.resultCount.coerceAtLeast(1)).mapNotNull { item ->
+                try {
+                    val obj = item.asJsonObject
+                    SearchResult(
+                        title = obj.get("title")?.asString ?: "",
+                        url = obj.get("url")?.asString ?: "",
+                        content = obj.get("content")?.asString ?: ""
+                    )
+                } catch (_: Exception) { null }
+            }
+        } finally {
+            response.close()
         }
     } catch (_: Exception) {
         emptyList()
@@ -279,25 +284,28 @@ suspend fun generateTitle(
             .post(requestBody)
             .build()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+        val client = httpClient.newBuilder()
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
 
         val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return@withContext ""
+        try {
+            if (!response.isSuccessful) return@withContext ""
 
-        val body = response.body?.string() ?: return@withContext ""
-        val respJson = gson.fromJson(body, JsonObject::class.java)
-        respJson
-            .getAsJsonArray("choices")
-            ?.get(0)?.asJsonObject
-            ?.getAsJsonObject("message")
-            ?.get("content")?.asString
-            ?.trim()
-            ?.replace(Regex("[\"「」]"), "")
-            ?.take(20)
-            ?: ""
+            val body = response.body?.string() ?: return@withContext ""
+            val respJson = gson.fromJson(body, JsonObject::class.java)
+            respJson
+                .getAsJsonArray("choices")
+                ?.get(0)?.asJsonObject
+                ?.getAsJsonObject("message")
+                ?.get("content")?.asString
+                ?.trim()
+                ?.replace(Regex("[\"「」]"), "")
+                ?.take(20)
+                ?: ""
+        } finally {
+            response.close()
+        }
     } catch (_: Exception) {
         ""
     }
@@ -308,8 +316,9 @@ suspend fun generateTitle(
 data class FetchResult(val content: String, val success: Boolean, val error: String = "")
 
 suspend fun fetchWebPage(url: String): FetchResult = withContext(Dispatchers.IO) {
+    var response: okhttp3.Response? = null
     try {
-        val client = OkHttpClient.Builder()
+        val client = httpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -329,18 +338,19 @@ suspend fun fetchWebPage(url: String): FetchResult = withContext(Dispatchers.IO)
             .get()
             .build()
 
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) {
+        response = client.newCall(request).execute()
+        if (!response!!.isSuccessful) {
             return@withContext FetchResult(
                 "", false,
-                "HTTP ${response.code} ${response.message}"
+                "HTTP ${response!!.code} ${response!!.message}"
             )
         }
 
-        val bodyStr = response.body?.string()
+        val bodyStr = response!!.body?.string()
             ?: return@withContext FetchResult("", false, "响应体为空")
-
-        val contentType = response.header("Content-Type", "") ?: ""
+        val contentType = response!!.header("Content-Type", "") ?: ""
+        response!!.close()
+        response = null
 
         if (contentType.contains("json") || bodyStr.trimStart().startsWith("{")) {
             val jsonPreview = bodyStr.take(8000)
@@ -413,6 +423,8 @@ suspend fun fetchWebPage(url: String): FetchResult = withContext(Dispatchers.IO)
         FetchResult("", false, "连接超时，网页响应过慢")
     } catch (e: Exception) {
         FetchResult("", false, "抓取异常: ${e.javaClass.simpleName}")
+    } finally {
+        try { response?.close() } catch (_: Exception) {}
     }
 }
 
@@ -449,27 +461,30 @@ suspend fun generateQuestions(
             .post(requestBody)
             .build()
 
-        val client = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
+        val client = httpClient.newBuilder()
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
 
         val response = client.newCall(request).execute()
-        if (!response.isSuccessful) return@withContext emptyList()
+        try {
+            if (!response.isSuccessful) return@withContext emptyList()
 
-        val body = response.body?.string() ?: return@withContext emptyList()
-        val respJson = gson.fromJson(body, JsonObject::class.java)
-        val content = respJson
-            .getAsJsonArray("choices")
-            ?.get(0)?.asJsonObject
-            ?.getAsJsonObject("message")
-            ?.get("content")?.asString
-            ?: return@withContext emptyList()
+            val body = response.body?.string() ?: return@withContext emptyList()
+            val respJson = gson.fromJson(body, JsonObject::class.java)
+            val content = respJson
+                .getAsJsonArray("choices")
+                ?.get(0)?.asJsonObject
+                ?.getAsJsonObject("message")
+                ?.get("content")?.asString
+                ?: return@withContext emptyList()
 
-        content.lines()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .take(3)
+            content.lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(3)
+        } finally {
+            response.close()
+        }
     } catch (_: Exception) {
         emptyList()
     }

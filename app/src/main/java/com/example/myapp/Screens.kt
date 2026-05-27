@@ -713,6 +713,17 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             isStreaming = false
             streamingJob = null
             thinkingStartTime = 0L
+
+            if (wasCancelled) {
+                val currentS = sessions.find { it.id == sessionId }
+                if (currentS != null) {
+                    val last = currentS.messages.lastOrNull()
+                    if (last != null && last.role == "assistant" && last.content.isEmpty() && last.reasoningContent.isEmpty()) {
+                        currentS.messages.removeAt(currentS.messages.lastIndex)
+                    }
+                }
+            }
+
             saveAll()
 
             val currentS = sessions.find { it.id == sessionId }
@@ -1186,7 +1197,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         onDeleteProvider = { index ->
                             if (providers.size > 1) {
                                 providers.removeAt(index)
-                                if (providerIndex >= providers.size) providerIndex = providers.lastIndex
+                                providerIndex = when {
+                                    index < providerIndex -> providerIndex - 1
+                                    index == providerIndex -> if (providerIndex >= providers.size) providers.lastIndex else providerIndex
+                                    else -> providerIndex
+                                }
                                 modelIndex = 0
                                 saveAll()
                             }
@@ -1822,8 +1837,15 @@ private fun InlineLatexCell(
     val escaped = markdown
         .replace("\\", "\\\\")
         .replace("'", "\\'")
+        .replace("\"", "\\\"")
+        .replace("`", "\\`")
         .replace("\n", "\\\\n")
+        .replace("\r", "")
         .replace("</", "<\\/")
+        .replace("-->", "-\\->")
+        .replace("&", "\\x26")
+        .replace("<", "\\x3c")
+        .replace(">", "\\x3e")
 
     val html = remember(escaped) {
         """
@@ -2026,8 +2048,15 @@ fun LatexBlock(
     val escapedLatex = trimmed
         .replace("\\", "\\\\")
         .replace("'", "\\'")
+        .replace("\"", "\\\"")
+        .replace("`", "\\`")
         .replace("\n", "\\\\n")
+        .replace("\r", "")
         .replace("</", "<\\/")
+        .replace("-->", "-\\->")
+        .replace("&", "\\x26")
+        .replace("<", "\\x3c")
+        .replace(">", "\\x3e")
 
     val html = remember(escapedLatex) {
         """

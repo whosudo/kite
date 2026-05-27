@@ -327,8 +327,12 @@ fun saveWebFetchConfig(prefs: SharedPreferences, config: WebFetchConfig) {
 
 fun loadProviders(prefs: SharedPreferences): MutableList<ApiProvider> {
     val json = prefs.getString("providers", null) ?: return defaultProviders()
-    val type = object : TypeToken<List<ApiProvider>>() {}.type
-    return gson.fromJson(json, type)
+    return try {
+        val type = object : TypeToken<List<ApiProvider>>() {}.type
+        gson.fromJson(json, type) ?: defaultProviders()
+    } catch (_: Exception) {
+        defaultProviders()
+    }
 }
 
 fun saveProviders(prefs: SharedPreferences, providers: List<ApiProvider>) =
@@ -372,7 +376,7 @@ private fun defaultProviders() = mutableListOf(
     ApiProvider(name = "DeepSeek", baseUrl = "https://api.deepseek.com", apiKey = "", models = listOf("deepseek-chat", "deepseek-reasoner"))
 )
 
-fun generateId(): String = System.currentTimeMillis().toString(36) + (0..9999).random().toString(36)
+fun generateId(): String = System.currentTimeMillis().toString(36) + (0..999999).random().toString(36) + (0..999999).random().toString(36)
 
 fun resolveCodeBlockColors(config: AppConfig): CodeBlockThemeColors {
     val preset = codeBlockPresets[config.codeBlockPreset]
