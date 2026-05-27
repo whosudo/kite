@@ -760,6 +760,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     }
                 }
             }
+
         }
     }
 
@@ -1739,7 +1740,7 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
         }
 
         // 单行 $$formula$$ 形式
-        if (line.startsWith("$$") && line.endsWith("$$") && line.length > 4) {
+        if (line.startsWith("$$") && line.endsWith("$$") && line.length >= 4) {
             if (textBuf.isNotEmpty()) {
                 blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
                 textBuf.clear()
@@ -1747,6 +1748,164 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
             blocks.add(MarkdownBlock.Latex(line.removeSurrounding("$$")))
             i++
             continue
+        }
+
+        // \[...\] 块级公式（单行或多行）
+        if (line.startsWith("\\[") && line.endsWith("\\]") && line.length >= 4) {
+            // 单行 \[formula\]
+            if (textBuf.isNotEmpty()) {
+                blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                textBuf.clear()
+            }
+            blocks.add(MarkdownBlock.Latex(line.substring(2, line.length - 2).trim().removeSurrounding("$")))
+            i++
+            continue
+        }
+        if (line == "\\[" || (line.startsWith("\\[") && !line.endsWith("\\]"))) {
+            // 多行 \[ ... \]
+            val formulaLines = mutableListOf<String>()
+            if (line.length > 2) formulaLines.add(line.substring(2))
+            i++
+            var found = false
+            while (i < lines.size) {
+                val fLine = lines[i]
+                if (fLine.trim() == "\\]" || fLine.trim().endsWith("\\]")) {
+                    val last = fLine.trim()
+                    if (last == "\\]") {
+                        // pure closing line
+                    } else {
+                        formulaLines.add(last.removeSuffix("\\]"))
+                    }
+                    found = true
+                    i++
+                    break
+                }
+                formulaLines.add(fLine)
+                i++
+            }
+            if (formulaLines.isNotEmpty()) {
+                if (textBuf.isNotEmpty()) {
+                    blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                    textBuf.clear()
+                }
+                blocks.add(MarkdownBlock.Latex(formulaLines.joinToString("\n")))
+            } else if (!found) {
+                if (textBuf.isNotEmpty()) textBuf.append('\n')
+                textBuf.append("\\[")
+            }
+            continue
+        }
+
+        // \begin{env}...\end{env} 块级公式
+        if (line.trimStart().startsWith("\\begin{")) {
+            val envName = line.trim().removePrefix("\\begin{").substringBefore("}")
+            val endTag = "\\end{$envName}"
+            val startI = i
+            if (line.contains(endTag)) {
+                // 单行: \begin{...} ... \end{...}
+                val content = line.substringAfter("\\begin{").substringBefore(endTag).substringAfter("}")
+                if (content.isNotBlank()) {
+                    if (textBuf.isNotEmpty()) {
+                        blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                        textBuf.clear()
+                    }
+                    blocks.add(MarkdownBlock.Latex(line.trim()))
+                    i++
+                    continue
+                }
+            } else {
+                // 多行: 收集直到 \end{envName}
+                val formulaLines = mutableListOf(line)
+                i++
+                var found = false
+                while (i < lines.size) {
+                    if (lines[i].trim().startsWith(endTag)) {
+                        formulaLines.add(lines[i].trim())
+                        found = true
+                        i++
+                        break
+                    }
+                    formulaLines.add(lines[i])
+                    i++
+                }
+                if (found) {
+                    if (textBuf.isNotEmpty()) {
+                        blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                        textBuf.clear()
+                    }
+                    blocks.add(MarkdownBlock.Latex(formulaLines.joinToString("\n")))
+                    continue
+                } else {
+                    // 未找到闭合标签，回退当普通文本
+                    i = startI
+                }
+            }
+        }
+
+        // \(...\) 行内公式（单独一行时作为 Latex 块渲染）
+        if (line.startsWith("\\(") && line.endsWith("\\)") && line.length >= 4) {
+            // 检查是否只有一个 \(...\) 对（多个时交给 normalizeLatexDelimiters 处理）
+            val openCount = line.windowed(2).count { it == "\\(" }
+            val closeCount = line.windowed(2).count { it == "\\)" }
+            if (openCount == 1 && closeCount == 1) {
+                if (textBuf.isNotEmpty()) {
+                    blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                    textBuf.clear()
+                }
+                blocks.add(MarkdownBlock.Latex(line.substring(2, line.length - 2)))
+                i++
+                continue
+            }
+            // 多个 \(...\) 对，回退到文本处理（由 normalizeLatexDelimiters 处理）
+        }
+
+        // [ ... ] 形式的公式（单行，内容含 LaTeX 特征字符，排除 markdown 链接 [...](...)
+        if (line.startsWith("[") && line.endsWith("]") && !line.contains("](") && line.length > 2) {
+            val inner = line.substring(1, line.length - 1)
+            if (inner.contains("\\") || inner.contains("{") || inner.contains("^") || inner.contains("_")) {
+                if (textBuf.isNotEmpty()) {
+                    blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                    textBuf.clear()
+                }
+                blocks.add(MarkdownBlock.Latex(inner.trim()))
+                i++
+                continue
+            }
+        }
+        // [ ... ] 多行公式（以 [ 开头含 LaTeX 特征，但不以 ] 结尾，排除 markdown 链接）
+        if (line.startsWith("[") && !line.contains("](")) {
+            val afterBracket = line.substring(1)
+            if (afterBracket.contains("\\") || afterBracket.contains("{") || afterBracket.contains("^")) {
+                val startI = i
+                val formulaLines = mutableListOf(afterBracket)
+                i++
+                var found = false
+                while (i < lines.size) {
+                    val fLine = lines[i]
+                    if (fLine.trim().endsWith("]")) {
+                        val last = fLine.trim()
+                        if (last != "]") {
+                            formulaLines.add(last.removeSuffix("]"))
+                        }
+                        found = true
+                        i++
+                        break
+                    }
+                    formulaLines.add(fLine)
+                    i++
+                }
+                if (found && formulaLines.isNotEmpty()) {
+                    if (textBuf.isNotEmpty()) {
+                        blocks.add(MarkdownBlock.Text(textBuf.toString().trimEnd()))
+                        textBuf.clear()
+                    }
+                    blocks.add(MarkdownBlock.Latex(formulaLines.joinToString("\n").trim()))
+                    continue
+                } else {
+                    // 没找到闭合 ]，回退当普通文本
+                    i = startI
+                }
+            }
         }
 
         // 表格检测
@@ -1785,11 +1944,31 @@ fun parseMarkdownBlocks(markdown: String): List<MarkdownBlock> {
     return blocks.ifEmpty { listOf(MarkdownBlock.Text(markdown)) }
 }
 
-private val latexInlineRegex = Regex("""\$[^$]*?[\\^_{}][^$]*?\$""")
-private val latexBlockRegex = Regex("""\$\$[\s\S]+?\$\$""")
+internal val latexInlineRegex = Regex("""\$[^$]*?[\\^_{}][^$]*?\$""")
+internal val latexBlockRegex = Regex("""\$\$[\s\S]+?\$\$""")
+internal val latexParenRegex = Regex("""\\\([^)]*?[\\^_{}][^)]*?\\\)""")
+internal val latexBracketRegex = Regex("""\\\[[\s\S]+?\\]""")
+internal val latexSquareBracketRegex = Regex("""\[[^\]]*?[\\^_{}][^\]]*?]""")
+// 简单数学表达式: $a+b$, $x=1$, $n*2$ 等（不含 \\^_{} 但含数学运算符）
+internal val latexSimpleMathRegex = Regex("""\$[^$]*?[=+\-*/()<>|,;][^$]*?\$""")
 
-private fun looksLikeLatex(text: String): Boolean {
-    return latexBlockRegex.containsMatchIn(text) || latexInlineRegex.containsMatchIn(text)
+internal fun looksLikeLatex(text: String): Boolean {
+    return try {
+        latexBlockRegex.containsMatchIn(text) || latexInlineRegex.containsMatchIn(text)
+                || latexParenRegex.containsMatchIn(text) || latexBracketRegex.containsMatchIn(text)
+                || latexSquareBracketRegex.containsMatchIn(text)
+                || latexSimpleMathRegex.containsMatchIn(text)
+    } catch (_: Exception) { false }
+}
+
+/** 将多种 LaTeX 分隔符统一转为 $$...$$，供 Markwon JLatexMath 或 KaTeX 使用 */
+internal fun normalizeLatexDelimiters(text: String): String {
+    return try {
+        text
+            .replace(Regex("""\\\[([\s\S]*?)\\]"""), "$$1$$")
+            .replace(Regex("""\[(\s*[^\]]*?[\\^_{}][^\]]*?\s*)](?!\()"""), "$$1$$")
+            .replace(Regex("""\\\(([\s\S]*?)\\\)"""), "$$1$$")
+    } catch (_: Exception) { text }
 }
 
 @Composable
@@ -1806,11 +1985,13 @@ fun InlineMarkdownCell(
 
     if (hasBlockLatex || hasInlineLatex) {
         // 表格单元格中的 LaTeX 公式 → 用 KaTeX 渲染
-        InlineLatexCell(markdown = markdown, modifier = modifier, maxLines = maxLines)
+        InlineLatexCell(markdown = markdown, modifier = modifier)
     } else {
         val context = LocalContext.current
-        val spanned = remember(markdown) {
-            getMarkwon(context).toMarkdown(markdown)
+        val normalizedMarkdown = remember(markdown) { normalizeLatexDelimiters(markdown) }
+        val spanned = remember(normalizedMarkdown) {
+            try { getMarkwon(context).toMarkdown(normalizedMarkdown) }
+            catch (_: Exception) { android.text.SpannedString(normalizedMarkdown) }
         }
         AndroidView(
             factory = {
@@ -1838,21 +2019,25 @@ fun InlineMarkdownCell(
 @Composable
 private fun InlineLatexCell(
     markdown: String,
-    modifier: Modifier = Modifier,
-    maxLines: Int = 5
+    modifier: Modifier = Modifier
 ) {
-    val escaped = markdown
+    val normalized = remember(markdown) { normalizeLatexDelimiters(markdown) }
+    // 先用占位符保护 % 和 #，转义完成后再还原，避免被 \\ 转义干扰
+    val cleaned = normalized.replace("\n", " ").replace("\r", "")
+    val escaped = cleaned
+        .replace("%", "%%P%%")
+        .replace("#", "%%H%%")
         .replace("\\", "\\\\")
         .replace("'", "\\'")
         .replace("\"", "\\\"")
         .replace("`", "\\`")
-        .replace("\n", "\\\\n")
-        .replace("\r", "")
         .replace("</", "<\\/")
         .replace("-->", "-\\->")
         .replace("&", "\\x26")
         .replace("<", "\\x3c")
         .replace(">", "\\x3e")
+        .replace("%%P%%", "%")
+        .replace("%%H%%", "#")
 
     val html = remember(escaped) {
         """
@@ -1863,7 +2048,7 @@ private fun InlineLatexCell(
         <script src="katex.min.js"></script>
         <style>
         *{margin:0;padding:0}body{background:transparent;padding:4px 8px;font-size:14px;
-        overflow-x:auto;overflow-y:hidden;line-height:1.5}
+        overflow-x:auto;line-height:1.5}
         </style></head><body>
         <div id="r"></div>
         <script>
@@ -1874,7 +2059,7 @@ private fun InlineLatexCell(
             catch(e){d.textContent=p1;}
             return d.outerHTML;
         });
-        t=t.replace(/\$([^\$]+?)\$/g,function(m,p1){
+        t=t.replace(/\$([^$]*?[\\^_{}=+\-*/()<>|,;:!?[\]][^$]*?)\$/g,function(m,p1){
             var d=document.createElement('span');
             try{katex.render(p1.trim(),d,{displayMode:false,throwOnError:false,strict:false});}
             catch(e){d.textContent=p1;}
@@ -1885,6 +2070,8 @@ private fun InlineLatexCell(
         """.trimIndent()
     }
 
+    val lastHtml = remember { androidx.compose.runtime.mutableStateOf("") }
+
     AndroidView(
         factory = { ctx ->
             android.webkit.WebView(ctx).apply {
@@ -1892,13 +2079,27 @@ private fun InlineLatexCell(
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onReceivedError(
+                        view: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                        error: android.webkit.WebResourceError?
+                    ) {}
+                }
                 loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                lastHtml.value = html
             }
         },
         update = { webView ->
-            webView.loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+            if (lastHtml.value != html) {
+                webView.loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                lastHtml.value = html
+            }
         },
-        modifier = modifier.heightIn(min = 30.dp, max = 120.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 30.dp, max = 300.dp)
+            .horizontalScroll(rememberScrollState())
     )
 }
 
@@ -2052,18 +2253,22 @@ fun LatexBlock(
     if (trimmed.isBlank()) return
 
     // 使用 KaTeX（更可靠的 LaTeX 渲染引擎）
-    val escapedLatex = trimmed
+    // 将换行转为空格（KaTeX 多行公式应用 \\ 或 \newline，而非裸换行）
+    val cleaned = trimmed.replace("\n", " ").replace("\r", "")
+    val escapedLatex = cleaned
+        .replace("%", "%%P%%")
+        .replace("#", "%%H%%")
         .replace("\\", "\\\\")
         .replace("'", "\\'")
         .replace("\"", "\\\"")
         .replace("`", "\\`")
-        .replace("\n", "\\\\n")
-        .replace("\r", "")
         .replace("</", "<\\/")
         .replace("-->", "-\\->")
         .replace("&", "\\x26")
         .replace("<", "\\x3c")
         .replace(">", "\\x3e")
+        .replace("%%P%%", "%")
+        .replace("%%H%%", "#")
 
     val html = remember(escapedLatex) {
         """
@@ -2100,6 +2305,8 @@ fun LatexBlock(
         """.trimIndent()
     }
 
+    val lastHtml = remember { androidx.compose.runtime.mutableStateOf("") }
+
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
@@ -2118,31 +2325,21 @@ fun LatexBlock(
                             view: android.webkit.WebView?,
                             request: android.webkit.WebResourceRequest?,
                             error: android.webkit.WebResourceError?
-                        ) {
-                            // 加载失败时不显示空白
-                        }
+                        ) {}
                     }
-                    loadDataWithBaseURL(
-                        "file:///android_asset/katex/",
-                        html,
-                        "text/html",
-                        "UTF-8",
-                        null
-                    )
+                    loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                    lastHtml.value = html
                 }
             },
             update = { webView ->
-                webView.loadDataWithBaseURL(
-                    "file:///android_asset/katex/",
-                    html,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+                if (lastHtml.value != html) {
+                    webView.loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                    lastHtml.value = html
+                }
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 60.dp)
+                .heightIn(min = 60.dp, max = 500.dp)
                 .horizontalScroll(rememberScrollState())
         )
     }
@@ -2157,7 +2354,10 @@ fun MarkdownText(
     appConfig: AppConfig = AppConfig()
 ) {
     val context = LocalContext.current
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val blocks = remember(markdown) {
+        try { parseMarkdownBlocks(markdown) }
+        catch (_: Exception) { listOf(MarkdownBlock.Text(markdown)) }
+    }
     val linkColor = MaterialTheme.colorScheme.primary
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -2165,8 +2365,10 @@ fun MarkdownText(
             when (block) {
                 is MarkdownBlock.Text -> {
                     if (block.content.isNotBlank()) {
-                        val spanned = remember(block.content) {
-                            getMarkwon(context).toMarkdown(block.content)
+                        val normalizedContent = remember(block.content) { normalizeLatexDelimiters(block.content) }
+                        val spanned = remember(normalizedContent) {
+                            try { getMarkwon(context).toMarkdown(normalizedContent) }
+                            catch (_: Exception) { android.text.SpannedString(normalizedContent) }
                         }
                         AndroidView(
                             factory = {
@@ -2575,7 +2777,6 @@ fun WebFetchSettingsDialog(
         }
     }
 }
-
 // ═══════════════════════════════════════════════════
 //  搜索结果卡片
 // ═══════════════════════════════════════════════════
@@ -3168,13 +3369,14 @@ fun MessageBubble(
                             }
                         }
 
-                        // 底部复制按钮（仅 AI 消息）
+                        // 底部操作按钮（仅 AI 消息）
                         if (!isUser && message.content.length > 5) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(end = 8.dp, bottom = 4.dp),
-                                horizontalArrangement = Arrangement.End
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
                                     text = "复制全部",

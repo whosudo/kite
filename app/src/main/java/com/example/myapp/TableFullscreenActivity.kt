@@ -1,16 +1,19 @@
 package com.example.myapp
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -205,32 +208,128 @@ fun SelectableMarkdownCell(
     fontSize: Float,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val markwon = remember {
-        Markwon.builder(context)
-            .usePlugin(StrikethroughPlugin.create())
-            .usePlugin(LinkifyPlugin.create())
-            .usePlugin(JLatexMathPlugin.create(18f))
-            .build()
+    val hasBlockLatex = markdown.contains("$$")
+    val hasInlineLatex = !hasBlockLatex && looksLikeLatex(markdown)
+
+    if (hasBlockLatex || hasInlineLatex) {
+        FullscreenLatexCell(markdown = markdown, modifier = modifier)
+    } else {
+        val context = LocalContext.current
+        val markwon = remember {
+            Markwon.builder(context)
+                .usePlugin(StrikethroughPlugin.create())
+                .usePlugin(LinkifyPlugin.create())
+                .usePlugin(JLatexMathPlugin.create(18f))
+                .build()
+        }
+        val normalizedMarkdown = remember(markdown) { normalizeLatexDelimiters(markdown) }
+        val spanned = remember(normalizedMarkdown) {
+            try { markwon.toMarkdown(normalizedMarkdown) }
+            catch (_: Exception) { android.text.SpannedString(normalizedMarkdown) }
+        }
+        AndroidView(
+            factory = {
+                android.widget.TextView(it).apply {
+                    setPadding(0, 0, 0, 0)
+                    setTextColor(color.toArgb())
+                    textSize = fontSize
+                    setLineSpacing(0f, 1.3f)
+                    setTextIsSelectable(true)
+                    highlightColor = android.graphics.Color.TRANSPARENT
+                }
+            },
+            update = { tv ->
+                tv.setTextColor(color.toArgb())
+                tv.text = spanned
+            },
+            modifier = modifier
+        )
     }
-    val spanned = remember(markdown) {
-        markwon.toMarkdown(markdown)
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun FullscreenLatexCell(
+    markdown: String,
+    modifier: Modifier = Modifier
+) {
+    val normalized = remember(markdown) { normalizeLatexDelimiters(markdown) }
+    val cleaned = normalized.replace("\n", " ").replace("\r", "")
+    val escaped = cleaned
+        .replace("%", "%%P%%")
+        .replace("#", "%%H%%")
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\"", "\\\"")
+        .replace("`", "\\`")
+        .replace("</", "<\\/")
+        .replace("-->", "-\\->")
+        .replace("&", "\\x26")
+        .replace("<", "\\x3c")
+        .replace(">", "\\x3e")
+        .replace("%%P%%", "%")
+        .replace("%%H%%", "#")
+
+    val html = remember(escaped) {
+        """
+        <!DOCTYPE html><html><head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <link rel="stylesheet" href="katex.min.css">
+        <script src="katex.min.js"></script>
+        <style>
+        *{margin:0;padding:0}body{background:transparent;padding:4px 8px;font-size:16px;
+        overflow-x:auto;line-height:1.6}
+        </style></head><body>
+        <div id="r"></div>
+        <script>
+        var t='$escaped';
+        t=t.replace(/\$\$([\s\S]*?)\$\$/g,function(m,p1){
+            var d=document.createElement('span');
+            try{katex.render(p1.trim(),d,{displayMode:true,throwOnError:false,strict:false});}
+            catch(e){d.textContent=p1;}
+            return d.outerHTML;
+        });
+        t=t.replace(/\$([^$]*?[\\^_{}=+\-*/()<>|,;:!?[\]][^$]*?)\$/g,function(m,p1){
+            var d=document.createElement('span');
+            try{katex.render(p1.trim(),d,{displayMode:false,throwOnError:false,strict:false});}
+            catch(e){d.textContent=p1;}
+            return d.outerHTML;
+        });
+        document.getElementById('r').innerHTML=t;
+        </script></body></html>
+        """.trimIndent()
     }
+
+    val lastHtml = remember { androidx.compose.runtime.mutableStateOf("") }
+
     AndroidView(
-        factory = {
-            android.widget.TextView(it).apply {
-                setPadding(0, 0, 0, 0)
-                setTextColor(color.toArgb())
-                textSize = fontSize
-                setLineSpacing(0f, 1.3f)
-                setTextIsSelectable(true)
-                highlightColor = android.graphics.Color.TRANSPARENT
+        factory = { ctx ->
+            android.webkit.WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onReceivedError(
+                        view: android.webkit.WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                        error: android.webkit.WebResourceError?
+                    ) {}
+                }
+                loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                lastHtml.value = html
             }
         },
-        update = { tv ->
-            tv.setTextColor(color.toArgb())
-            tv.text = spanned
+        update = { webView ->
+            if (lastHtml.value != html) {
+                webView.loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                lastHtml.value = html
+            }
         },
         modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 30.dp, max = 500.dp)
+            .horizontalScroll(rememberScrollState())
     )
 }
