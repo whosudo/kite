@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
         window.setBackgroundDrawableResource(R.color.splash_background)
 
         val prefs = getSharedPreferences("ai_chat_data", MODE_PRIVATE)
+        LogStore.init(prefs)
 
         setContent {
             var appConfig by remember { mutableStateOf(loadAppConfig(prefs)) }

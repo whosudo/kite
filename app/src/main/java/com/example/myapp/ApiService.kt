@@ -28,13 +28,18 @@ suspend fun streamChat(
     messages: List<ChatMessage>,
     systemPrompt: String = "",
     temperature: Float = 0.7f,
+    topP: Float = 1.0f,
     thinkingMode: ThinkingMode = ThinkingMode.OFF,
     maxTokens: Int = 0,
     onChunk: (content: String, reasoning: String) -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit,
+    prefs: android.content.SharedPreferences? = null
 ) = withContext(Dispatchers.IO) {
     var response: okhttp3.Response? = null
     var reader: java.io.BufferedReader? = null
+    val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
+    val msgCount = messages.size
+    var reqSummary = "POST $requestUrl\nModel: $model\nMessages: $msgCount"
     try {
         val apiMessages = mutableListOf<Map<String, Any>>()
         if (systemPrompt.isNotBlank()) {
@@ -67,6 +72,7 @@ suspend fun streamChat(
             add("messages", gson.toJsonTree(apiMessages))
             addProperty("stream", true)
             addProperty("temperature", temperature)
+            if (topP < 1.0f) addProperty("top_p", String.format("%.2f", topP).toFloat())
             if (maxTokens > 0) addProperty("max_tokens", maxTokens)
             if (thinkingMode != ThinkingMode.OFF) {
                 addProperty("enable_thinking", true)
@@ -80,20 +86,26 @@ suspend fun streamChat(
             .post(body.toString().toRequestBody(JSON))
             .build()
 
+        reqSummary = "POST $requestUrl\nModel: $model\nMessages: $msgCount\nBody: ${body.toString()}"
         response = httpClient.newCall(request).execute()
 
         if (!response.isSuccessful) {
             val errorBody = response?.body?.string() ?: "Unknown error"
+            val errMsg = "HTTP ${response!!.code}"
+            prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "HTTP ${response!!.code}\n$errorBody", error = errMsg), it) }
             onError("API 错误 (${response!!.code}): $errorBody")
             return@withContext
         }
 
         val responseBody = response?.body ?: run {
+            prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "", error = "响应体为空"), it) }
             onError("响应体为空")
             return@withContext
         }
 
         reader = responseBody.charStream().buffered()
+        val respBuf = StringBuilder()
+        var chunkCount = 0
 
         while (true) {
             val line = reader!!.readLine() ?: break
@@ -103,6 +115,8 @@ suspend fun streamChat(
             if (trimmed.startsWith("data: ")) {
                 val data = trimmed.substring(6).trim()
                 if (data == "[DONE]") break
+                respBuf.appendLine(data)
+                chunkCount++
 
                 try {
                     val chunk = gson.fromJson(data, StreamChunk::class.java)
@@ -121,10 +135,16 @@ suspend fun streamChat(
                 }
             }
         }
+        val respPreview = respBuf.toString()
+        prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "streamChat",
+            request = reqSummary,
+            response = "HTTP ${response?.code}\nChunks: $chunkCount\n$respPreview"), it) }
     } catch (_: kotlinx.coroutines.CancellationException) {
         throw kotlinx.coroutines.CancellationException()
     } catch (e: Exception) {
-        onError("连接失败: ${e.message}")
+        val errMsg = "连接失败: ${e.message}"
+        prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "", error = errMsg), it) }
+        onError(errMsg)
     } finally {
         try { reader?.close() } catch (_: Exception) {}
         try { response?.close() } catch (_: Exception) {}
@@ -433,25 +453,40 @@ suspend fun generateQuestions(
     apiKey: String,
     model: String,
     aiResponse: String,
-    previousUserMessage: String = ""
+    previousUserMessage: String = "",
+    conversationMessages: List<ChatMessage> = emptyList(),
+    conversationSystemPrompt: String = ""
 ): List<String> = withContext(Dispatchers.IO) {
     try {
-        val systemPrompt = "你是一个对话助手。根据用户的提问和AI的回答，生成3个用户可能追问的后续问题。只输出3个问句，每行一个，不要编号，不要任何其他内容。"
-        val userPrompt = if (previousUserMessage.isNotBlank()) {
-            "用户问：$previousUserMessage\n\nAI回答：$aiResponse\n\n基于以上对话，生成3个追问："
-        } else {
-            "AI回答：$aiResponse\n\n基于以上回答，生成3个追问："
+        val genSystemPrompt = """你是一个对话助手。根据完整的对话历史，生成3个用户可能接下来想说或想问的内容。
+
+要求：
+- 不局限于问句，可以是请求、确认、追问、补充说明等任何自然的对话延续
+- 贴合对话上下文和用户意图
+- 语气自然，像真人对话
+- 每行一个，不要编号，不要任何其他内容"""
+
+        // 构建消息列表：包含完整的会话上下文
+        val apiMessages = mutableListOf<Map<String, String>>()
+        if (conversationSystemPrompt.isNotBlank()) {
+            apiMessages.add(mapOf("role" to "system", "content" to conversationSystemPrompt))
         }
+        // 添加历史消息（跳过 search/link/status 等非对话消息）
+        for (msg in conversationMessages) {
+            if (msg.role == "user" || msg.role == "assistant") {
+                apiMessages.add(mapOf("role" to msg.role, "content" to msg.content))
+            }
+        }
+        // 添加生成指令
+        apiMessages.add(mapOf("role" to "system", "content" to genSystemPrompt))
+        apiMessages.add(mapOf("role" to "user", "content" to "基于以上对话，生成3个回复建议："))
 
         val json = JsonObject().apply {
             addProperty("model", model)
-            add("messages", gson.toJsonTree(listOf(
-                mapOf("role" to "system", "content" to systemPrompt),
-                mapOf("role" to "user", "content" to userPrompt)
-            )))
+            add("messages", gson.toJsonTree(apiMessages))
             addProperty("stream", false)
             addProperty("temperature", 0.7f)
-            addProperty("max_tokens", 200)
+            addProperty("max_tokens", 300)
         }
 
         val requestBody = json.toString().toRequestBody("application/json".toMediaType())
@@ -479,7 +514,7 @@ suspend fun generateQuestions(
                 ?: return@withContext emptyList()
 
             content.lines()
-                .map { it.trim() }
+                .map { it.trim().replace(Regex("^[0-9]+[.、)）]\\s*"), "").trim() }
                 .filter { it.isNotEmpty() }
                 .take(3)
         } finally {
