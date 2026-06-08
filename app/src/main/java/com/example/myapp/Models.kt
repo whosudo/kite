@@ -57,6 +57,9 @@ data class SessionSettings(
     val maxTokens: Int = 32768,
     val streamOutput: Boolean = true,
     val autoGenerateReplies: Boolean = false,
+    val agentSearchEnabled: Boolean = true,
+    val agentSearchMaxRounds: Int = 10,
+    val includeSystemTime: Boolean = true,
     val userAvatarPath: String = "",
     val aiAvatarPath: String = "",
     val chatBackgroundPath: String = ""
@@ -155,12 +158,20 @@ data class PresetTemplate(
     val description: String = "",
     val systemPrompt: String = "",
     val openingLine: String = "",
+    val openingLines: List<String> = emptyList(),
     val avatarPath: String = "",
     val backgroundImagePath: String = "",
     val suggestedTemperature: Float? = null,
     val suggestedMaxTokens: Int? = null
 ) {
     fun buildSystemPrompt(): String = systemPrompt
+
+    /** 获取所有开场白，优先使用 openingLines，否则回退到 openingLine */
+    fun effectiveOpeningLines(): List<String> {
+        return openingLines.ifEmpty {
+            if (openingLine.isNotEmpty()) listOf(openingLine) else emptyList()
+        }
+    }
 }
 
 val builtInRolePresets: List<PresetTemplate> = listOf(
@@ -1273,6 +1284,7 @@ private data class _LegacyPreset(
     val roleDefinition: String = "",
     val impressionOfUser: String = "",
     val openingLine: String = "",
+    val openingLines: List<String> = emptyList(),
     val outputConstraints: String = "",
     val prohibitedWords: String = "",
     val avatarPath: String = "",
@@ -1295,10 +1307,13 @@ private fun _LegacyPreset.toNew(): PresetTemplate {
         if (prohibitedWords.isNotEmpty()) parts.add("【禁止事项】\n$prohibitedWords")
         parts.joinToString("\n\n")
     }
+    val effectiveOpenings = openingLines.ifEmpty {
+        if (openingLine.isNotEmpty()) listOf(openingLine) else emptyList()
+    }
     return PresetTemplate(
         id = id, name = name, category = category, isBuiltIn = isBuiltIn,
         description = description.ifEmpty { roleDefinition.take(40) },
-        systemPrompt = prompt, openingLine = openingLine,
+        systemPrompt = prompt, openingLine = openingLine, openingLines = effectiveOpenings,
         avatarPath = avatarPath, backgroundImagePath = backgroundImagePath,
         suggestedTemperature = suggestedTemperature, suggestedMaxTokens = suggestedMaxTokens
     )
@@ -1334,6 +1349,131 @@ fun copyBuiltInAsCustom(prefs: SharedPreferences, builtinId: String): PresetTemp
     return newPreset
 }
 
+fun loadDefaultPresetId(prefs: SharedPreferences): String {
+    return prefs.getString("default_preset_id", "") ?: ""
+}
+
+fun saveDefaultPresetId(prefs: SharedPreferences, presetId: String) {
+    prefs.edit().putString("default_preset_id", presetId).apply()
+}
+
+/**
+ * 解析 chara_card_v2 格式的角色卡 JSON，转换为 PresetTemplate。
+ * 支持 SillyTavern 等工具导出的标准角色卡格式。
+ */
+fun parseCharaCardV2(json: String): PresetTemplate? {
+    return try {
+        val obj = gson.fromJson(json, com.google.gson.JsonObject::class.java)
+        val data = obj.getAsJsonObject("data") ?: return null
+
+        val name = data.get("name")?.asString ?: return null
+        val description = data.get("description")?.asString ?: ""
+        val personality = data.get("personality")?.asString ?: ""
+        val scenario = data.get("scenario")?.asString ?: ""
+        val systemPromptField = data.get("system_prompt")?.asString ?: ""
+        val firstMes = data.get("first_mes")?.asString ?: ""
+        val mesExample = data.get("mes_example")?.asString ?: ""
+        val avatar = data.get("avatar")?.asString ?: ""
+
+        // 宏替换：{{char}} → 角色名, {{user}} → 用户
+        fun String.replaceMacros() = replace("{{char}}", name).replace("{{user}}", "用户")
+
+        // 构建系统提示词：组合角色卡各字段
+        val parts = mutableListOf<String>()
+        if (description.isNotBlank()) parts.add(description.replaceMacros())
+        if (personality.isNotBlank()) parts.add("\n[性格特征]\n${personality.replaceMacros()}")
+        if (scenario.isNotBlank()) parts.add("\n[场景设定]\n${scenario.replaceMacros()}")
+        if (systemPromptField.isNotBlank()) parts.add("\n[System Prompt]\n${systemPromptField.replaceMacros()}")
+        if (mesExample.isNotBlank()) parts.add("\n[对话示例]\n${mesExample.replaceMacros()}")
+        val combinedPrompt = parts.joinToString("\n")
+
+        PresetTemplate(
+            id = "custom_${System.currentTimeMillis()}",
+            name = name,
+            category = "🎭 角色扮演",
+            isBuiltIn = false,
+            description = description.replaceMacros().take(100),
+            systemPrompt = combinedPrompt,
+            openingLine = firstMes.replaceMacros(),
+            openingLines = if (firstMes.isNotBlank()) listOf(firstMes.replaceMacros()) else emptyList(),
+            avatarPath = avatar
+        )
+    } catch (_: Exception) { null }
+}
+
+/**
+ * 从 PNG 文件的 tEXt chunk 中提取角色卡 JSON。
+ * 支持 SillyTavern 格式：keyword 为 "chara"（V2）或 "ccv3"（V3）。
+ * PNG 格式：8字节签名 + [4字节长度 + 4字节类型 + 数据 + 4字节CRC] 循环
+ */
+fun extractCharaFromPng(bytes: ByteArray): String? {
+    try {
+        // 验证 PNG 签名
+        if (bytes.size < 8) return null
+        val pngSignature = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        for (i in 0 until 8) {
+            if (bytes[i] != pngSignature[i]) return null
+        }
+
+        var offset = 8
+        while (offset + 8 <= bytes.size) {
+            // 读取 chunk 长度（大端序）
+            val length = ((bytes[offset].toInt() and 0xFF) shl 24) or
+                ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+                (bytes[offset + 3].toInt() and 0xFF)
+
+            // 读取 chunk 类型
+            val type = String(bytes, offset + 4, 4)
+
+            // IEND 结束
+            if (type == "IEND") break
+
+            val dataStart = offset + 8
+            val dataEnd = dataStart + length
+
+            if (dataEnd > bytes.size) break
+
+            // tEXt chunk: keyword\0text
+            if (type == "tEXt" && length > 0) {
+                val chunkData = bytes.copyOfRange(dataStart, dataEnd)
+                // 找 null 分隔符
+                val nullIdx = chunkData.indexOf(0.toByte())
+                if (nullIdx > 0) {
+                    val keyword = String(chunkData, 0, nullIdx)
+                    if (keyword == "chara" || keyword == "ccv3") {
+                        val base64Text = String(chunkData, nullIdx + 1, chunkData.size - nullIdx - 1)
+                        val decoded = android.util.Base64.decode(
+                            base64Text, android.util.Base64.DEFAULT
+                        )
+                        return String(decoded, Charsets.UTF_8)
+                    }
+                }
+            }
+
+            // 移到下一个 chunk（长度 + 类型 + 数据 + CRC = 12 + length）
+            offset = dataEnd + 4
+        }
+    } catch (_: Exception) {}
+    return null
+}
+
+/**
+ * 统一导入角色卡：支持 JSON 文件和 PNG 文件（tEXt chunk 嵌入）。
+ * 返回 PresetTemplate 或 null。
+ */
+fun importCharaCard(bytes: ByteArray, fileName: String): PresetTemplate? {
+    val lowerName = fileName.lowercase()
+    return if (lowerName.endsWith(".png")) {
+        val json = extractCharaFromPng(bytes) ?: return null
+        parseCharaCardV2(json)
+    } else {
+        // JSON 文件
+        val json = String(bytes, Charsets.UTF_8)
+        parseCharaCardV2(json)
+    }
+}
+
 // ═══════════════════════ 主题系统 ═══════════════════════
 
 data class ThemePreset(
@@ -1354,6 +1494,7 @@ data class AppConfig(
     val themeId: String = "purple",
     val isDarkMode: Boolean = false,
     val useDynamicColor: Boolean = true,
+    val showAvatars: Boolean = true,
     val userAvatarPath: String = "",
     val aiAvatarPath: String = "",
     val chatBackgroundPath: String = "",
@@ -1411,12 +1552,41 @@ val codeBlockPresets = mapOf(
 data class ModelsResponse(val data: List<ModelInfo>?)
 data class ModelInfo(val id: String)
 data class StreamChunk(val choices: List<StreamChoice>?)
-data class StreamChoice(val delta: StreamDelta?)
+data class StreamChoice(val delta: StreamDelta?, val message: StreamDelta?)
 
 data class StreamDelta(
     val content: String?,
     @SerializedName("reasoning_content")
-    val reasoningContent: String?
+    val reasoningContent: String?,
+    val toolCalls: List<ToolCall>?
+)
+
+data class ToolCall(
+    val id: String = "",
+    val type: String = "function",
+    val function: ToolCallFunction?
+)
+
+data class ToolCallFunction(
+    val name: String = "",
+    val arguments: String = ""
+)
+
+data class ToolDefinition(
+    val type: String = "function",
+    val function: ToolFunctionDef
+)
+
+data class ToolFunctionDef(
+    val name: String,
+    val description: String,
+    val parameters: Map<String, Any>
+)
+
+data class AgentStreamResult(
+    val content: String = "",
+    val toolCalls: List<ToolCall> = emptyList(),
+    val error: String = ""
 )
 
 data class TestResult(val model: String, val success: Boolean, val message: String)

@@ -31,10 +31,12 @@ suspend fun streamChat(
     topP: Float = 1.0f,
     thinkingMode: ThinkingMode = ThinkingMode.OFF,
     maxTokens: Int = 0,
+    tools: List<ToolDefinition>? = null,
     onChunk: (content: String, reasoning: String) -> Unit,
+    onToolCalls: ((List<ToolCall>) -> Unit)? = null,
     onError: (String) -> Unit,
     prefs: android.content.SharedPreferences? = null
-) = withContext(Dispatchers.IO) {
+): AgentStreamResult = withContext(Dispatchers.IO) {
     var response: okhttp3.Response? = null
     var reader: java.io.BufferedReader? = null
     val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
@@ -77,6 +79,9 @@ suspend fun streamChat(
             if (thinkingMode != ThinkingMode.OFF) {
                 addProperty("enable_thinking", true)
             }
+            if (tools != null && tools.isNotEmpty()) {
+                add("tools", gson.toJsonTree(tools))
+            }
         }
 
         val request = Request.Builder()
@@ -94,18 +99,20 @@ suspend fun streamChat(
             val errMsg = "HTTP ${response!!.code}"
             prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "HTTP ${response!!.code}\n$errorBody", error = errMsg), it) }
             onError("API 错误 (${response!!.code}): $errorBody")
-            return@withContext
+            return@withContext AgentStreamResult(error = errMsg)
         }
 
         val responseBody = response?.body ?: run {
             prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "", error = "响应体为空"), it) }
             onError("响应体为空")
-            return@withContext
+            return@withContext AgentStreamResult(error = "响应体为空")
         }
 
         reader = responseBody.charStream().buffered()
         val respBuf = StringBuilder()
         var chunkCount = 0
+        val collectedToolCalls = mutableListOf<ToolCall>()
+        val contentBuf = StringBuilder()
 
         while (true) {
             val line = reader!!.readLine() ?: break
@@ -125,8 +132,32 @@ suspend fun streamChat(
                     val reasoning = delta?.reasoningContent ?: ""
 
                     if (content.isNotEmpty() || reasoning.isNotEmpty()) {
+                        contentBuf.append(content)
                         withContext(Dispatchers.Main) {
                             onChunk(content, reasoning)
+                        }
+                    }
+                    // 收集 tool_calls（流式增量拼接）
+                    delta?.toolCalls?.forEach { tc ->
+                        while (collectedToolCalls.size <= (tc.id.takeIf { it.isNotEmpty() }?.let { 0 }
+                            ?: collectedToolCalls.size)) {
+                            collectedToolCalls.add(ToolCall(id = "", function = ToolCallFunction()))
+                        }
+                        val idx = collectedToolCalls.indexOfFirst { it.id == tc.id || it.id.isEmpty() }
+                        if (idx >= 0) {
+                            val existing = collectedToolCalls[idx]
+                            collectedToolCalls[idx] = existing.copy(
+                                id = tc.id.ifEmpty { existing.id },
+                                type = tc.type.ifEmpty { existing.type },
+                                function = tc.function?.let { fn ->
+                                    ToolCallFunction(
+                                        name = fn.name.ifEmpty { existing.function?.name ?: "" },
+                                        arguments = (existing.function?.arguments ?: "") + fn.arguments
+                                    )
+                                } ?: existing.function
+                            )
+                        } else {
+                            collectedToolCalls.add(tc)
                         }
                     }
                 } catch (_: kotlinx.coroutines.CancellationException) {
@@ -135,20 +166,215 @@ suspend fun streamChat(
                 }
             }
         }
-        val respPreview = respBuf.toString()
+        val respPreview = respBuf.toString().take(2000)
         prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "streamChat",
             request = reqSummary,
             response = "HTTP ${response?.code}\nChunks: $chunkCount\n$respPreview"), it) }
+        val validToolCalls = collectedToolCalls.filter { it.id.isNotEmpty() && it.function != null }
+        if (validToolCalls.isNotEmpty()) {
+            onToolCalls?.let { withContext(Dispatchers.Main) { it(validToolCalls) } }
+            return@withContext AgentStreamResult(toolCalls = validToolCalls)
+        }
+        return@withContext AgentStreamResult(content = contentBuf.toString())
     } catch (_: kotlinx.coroutines.CancellationException) {
         throw kotlinx.coroutines.CancellationException()
     } catch (e: Exception) {
         val errMsg = "连接失败: ${e.message}"
         prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "", error = errMsg), it) }
         onError(errMsg)
+        return@withContext AgentStreamResult(error = errMsg)
     } finally {
         try { reader?.close() } catch (_: Exception) {}
         try { response?.close() } catch (_: Exception) {}
     }
+}
+
+// ─── Agent 搜索工具定义 ────────────────────────────
+
+val searchToolDef = ToolDefinition(
+    function = ToolFunctionDef(
+        name = "web_search",
+        description = "在互联网上搜索信息。当用户的问题需要最新信息、事实验证、或你不确定的知识时使用此工具。",
+        parameters = mapOf(
+            "type" to "object",
+            "properties" to mapOf(
+                "query" to mapOf(
+                    "type" to "string",
+                    "description" to "搜索关键词，简洁精准"
+                )
+            ),
+            "required" to listOf("query")
+        )
+    )
+)
+
+// ─── Agent 聊天（支持多轮工具调用）────────────────────
+
+suspend fun agentChat(
+    baseUrl: String,
+    apiKey: String,
+    model: String,
+    messages: List<ChatMessage>,
+    systemPrompt: String = "",
+    temperature: Float = 0.7f,
+    topP: Float = 1.0f,
+    maxTokens: Int = 0,
+    maxRounds: Int = 10,
+    searchConfig: SearchConfig,
+    onChunk: (content: String, reasoning: String) -> Unit,
+    onSearchStatus: (String) -> Unit,
+    onError: (String) -> Unit,
+    prefs: android.content.SharedPreferences? = null
+): AgentStreamResult = withContext(Dispatchers.IO) {
+    val apiMessages = mutableListOf<Map<String, Any>>()
+    if (systemPrompt.isNotBlank()) {
+        apiMessages.add(mapOf("role" to "system", "content" to systemPrompt))
+    }
+    for (msg in messages) {
+        if (msg.role != "search" && msg.role != "link") {
+            apiMessages.add(mapOf("role" to msg.role, "content" to msg.content))
+        }
+    }
+
+    var round = 0
+    while (round < maxRounds) {
+        round++
+        prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentChat", request = "第 $round 轮请求 (${apiMessages.size} 条消息)"), it) }
+
+        // 用非流式请求检测 tool_calls（mimo-v2.5 流式模式不返回 tool_calls）
+        val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
+        val body = JsonObject().apply {
+            addProperty("model", model)
+            add("messages", gson.toJsonTree(apiMessages))
+            addProperty("stream", false)
+            addProperty("temperature", temperature)
+            if (topP < 1.0f) addProperty("top_p", String.format("%.2f", topP).toFloat())
+            if (maxTokens > 0) addProperty("max_tokens", maxTokens)
+            add("tools", gson.toJsonTree(listOf(searchToolDef)))
+        }
+
+        val request = Request.Builder()
+            .url(requestUrl)
+            .header("Authorization", "Bearer $apiKey")
+            .header("Content-Type", "application/json")
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+
+        val client = httpClient.newBuilder().readTimeout(60, TimeUnit.SECONDS).build()
+        val response = client.newCall(request).execute()
+        try {
+            if (!response.isSuccessful) {
+                val err = "HTTP ${response.code}"
+                withContext(Dispatchers.Main) { onError(err) }
+                return@withContext AgentStreamResult(error = err)
+            }
+
+            val respBody = response.body?.string() ?: ""
+            prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentChat", request = "响应长度: ${respBody.length}", response = respBody.take(500)), it) }
+            val respJson = try {
+                gson.fromJson(respBody, com.google.gson.JsonObject::class.java)
+            } catch (e: Exception) {
+                val errMsg = "响应解析失败: ${e.message}"
+                prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "agentChat", request = "JSON解析", error = errMsg), it) }
+                withContext(Dispatchers.Main) { onError(errMsg) }
+                return@withContext AgentStreamResult(error = errMsg)
+            }
+            val choice = respJson.getAsJsonArray("choices")?.get(0)?.asJsonObject
+            val finishReason = choice?.get("finish_reason")?.asString ?: ""
+            val message = choice?.getAsJsonObject("message")
+            val toolCallsJson = message?.get("tool_calls")?.let { if (it is com.google.gson.JsonArray) it else null }
+            prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentChat", request = "finish_reason=$finishReason, tool_calls=${toolCallsJson?.size() ?: 0}"), it) }
+
+            if (finishReason == "tool_calls" && toolCallsJson != null && toolCallsJson.size() > 0) {
+                // 解析 tool_calls
+                val parsedToolCalls = mutableListOf<ToolCall>()
+                for (i in 0 until toolCallsJson.size()) {
+                    val tcJson = toolCallsJson.get(i).asJsonObject
+                    val fnJson = tcJson.getAsJsonObject("function")
+                    parsedToolCalls.add(ToolCall(
+                        id = tcJson.get("id")?.asString ?: "call_$i",
+                        type = "function",
+                        function = ToolCallFunction(
+                            name = fnJson?.get("name")?.asString ?: "",
+                            arguments = fnJson?.get("arguments")?.asString ?: ""
+                        )
+                    ))
+                }
+
+                // 将 assistant 消息（含 tool_calls）加入 API 消息历史
+                apiMessages.add(mapOf(
+                    "role" to "assistant",
+                    "content" to (message?.get("content")?.let { if (it.isJsonNull) "" else it.asString } ?: ""),
+                    "tool_calls" to parsedToolCalls.map { tc ->
+                        mapOf(
+                            "id" to tc.id,
+                            "type" to "function",
+                            "function" to mapOf(
+                                "name" to (tc.function?.name ?: ""),
+                                "arguments" to (tc.function?.arguments ?: "")
+                            )
+                        )
+                    }
+                ))
+
+                // 执行工具调用
+                for (tc in parsedToolCalls) {
+                    if (tc.function?.name == "web_search") {
+                        prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentChat", request = "执行工具: ${tc.function.name}, args: ${tc.function.arguments}"), it) }
+                        val args = try {
+                            gson.fromJson(tc.function.arguments, com.google.gson.JsonObject::class.java)
+                        } catch (_: Exception) { null }
+                        val query = args?.get("query")?.asString ?: ""
+                        if (query.isNotBlank()) {
+                            withContext(Dispatchers.Main) {
+                                onSearchStatus("🔍 搜索中: $query")
+                            }
+                            val searchResults = try {
+                                searchWeb(query, searchConfig)
+                            } catch (e: Exception) {
+                                prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "agentChat", error = "搜索失败: ${e.message}"), it) }
+                                emptyList()
+                            }
+                            val resultText = if (searchResults.isNotEmpty()) {
+                                searchResults.take(5).mapIndexed { i, r ->
+                                    "[${i + 1}] ${r.title}\n${r.url}\n${r.content}"
+                                }.joinToString("\n\n")
+                            } else {
+                                "未找到相关结果"
+                            }
+                            // 将 tool 结果加入 API 消息历史
+                            apiMessages.add(mapOf(
+                                "role" to "tool",
+                                "tool_call_id" to tc.id,
+                                "content" to resultText
+                            ))
+                            withContext(Dispatchers.Main) {
+                                onSearchStatus("🔍 搜索「$query」找到 ${searchResults.size} 条结果\n$resultText")
+                            }
+                        }
+                    }
+                }
+                continue // 下一轮
+            }
+
+            // 无 tool_calls → 最终回答，用流式展示给用户
+            prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentChat", request = "第 $round 轮完成, 返回最终回答"), it) }
+            val finalContent = message?.get("content")?.let { if (it.isJsonNull) "" else it.asString } ?: ""
+            val finalReasoning = message?.get("reasoning_content")?.let { if (it.isJsonNull) "" else it.asString } ?: ""
+            if (finalReasoning.isNotEmpty()) {
+                withContext(Dispatchers.Main) { onChunk("", finalReasoning) }
+            }
+            if (finalContent.isNotEmpty()) {
+                withContext(Dispatchers.Main) { onChunk(finalContent, "") }
+            }
+            return@withContext AgentStreamResult(content = finalContent)
+
+        } finally {
+            response.close()
+        }
+    }
+
+    return@withContext AgentStreamResult(error = "Agent 搜索达到最大轮数 ($maxRounds)")
 }
 
 // ─── 获取可用模型列表 ────────────────────────────

@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
@@ -218,7 +219,7 @@ private fun fileTypeEmoji(ext: String): String = when (ext.lowercase()) {
 //  聊天主界面
 // ═══════════════════════════════════════════════════
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange: (AppConfig) -> Unit) {
     val context = LocalContext.current
@@ -270,6 +271,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     var showHelp by remember { mutableStateOf(false) }
     var showPresetSelector by remember { mutableStateOf(false) }
     var showPresetManager by remember { mutableStateOf(false) }
+    var pendingEditPresetId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSessionId by remember { mutableStateOf<String?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
     var autoScroll by remember { mutableStateOf(prefs.getBoolean("auto_scroll", true)) }
@@ -279,6 +281,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     var showWebFetchSettings by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var showSessionSettings by remember { mutableStateOf(false) }
+    var showDefaultSessionSettings by remember { mutableStateOf(false) }
     var viewingUrl by remember { mutableStateOf<String?>(null) }
     var pendingRenameSessionId by remember { mutableStateOf<String?>(null) }
     var batchDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -515,7 +518,12 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
     // ── 当前会话 ──
     val activeSession = sessions.find { it.id == activeSessionId } ?: sessions.firstOrNull()
-    ?: ChatSession(id = generateId(), title = "新对话").also { sessions.add(it) }
+    ?: run {
+        val ds = loadDefaultSessionSettings(prefs)
+        ChatSession(id = generateId(), title = "新对话",
+            temperature = ds.temperature, maxTokens = ds.maxTokens,
+            sessionSettings = ds)
+    }.also { sessions.add(it) }
 
     val displayProvider = providers.getOrElse(providerIndex) { providers.firstOrNull() ?: ApiProvider("未配置", "") }
     val displayModel = displayProvider.models.getOrElse(modelIndex) { "" }
@@ -754,6 +762,69 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 val messagesToSend = limitedMessages +
                     chatMessages.last().copy(content = userMessageContent)
 
+                // Agent 搜索：当手动联网搜索关闭且 Agent 搜索开启时生效
+                val useAgentSearch = ss.agentSearchEnabled && !currentSearchConfig.enabled
+
+                if (useAgentSearch) {
+                    LogStore.add(LogEntry(level = "INFO", tag = "sendMessage", request = "使用 Agent 搜索模式"), prefs)
+                    try {
+                    agentChat(
+                        baseUrl = prov.baseUrl,
+                        apiKey = prov.apiKey,
+                        model = model,
+                        messages = messagesToSend,
+                        systemPrompt = systemPrompt,
+                        temperature = temperature,
+                        topP = topP,
+                        maxTokens = maxTokens,
+                        maxRounds = ss.agentSearchMaxRounds,
+                        searchConfig = currentSearchConfig,
+                        onChunk = { content, reasoning ->
+                            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                val s = sessions.find { it.id == sessionId } ?: return@launch
+                                val last = s.messages.lastOrNull()
+                                if (last != null && last.role == "assistant") {
+                                    val idx = s.messages.lastIndex
+                                    s.messages[idx] = last.copy(
+                                        content = last.content + content,
+                                        reasoningContent = last.reasoningContent + reasoning
+                                    )
+                                }
+                            }
+                        },
+                        onSearchStatus = { status ->
+                            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                val s = sessions.find { it.id == sessionId }
+                                if (s != null) {
+                                    s.messages.add(s.messages.lastIndex,
+                                        ChatMessage(role = "status", content = status))
+                                }
+                            }
+                        },
+                        onError = { error ->
+                            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                                val s = sessions.find { it.id == sessionId }
+                                if (s != null) {
+                                    val last = s.messages.lastOrNull()
+                                    if (last != null && last.role == "assistant" && last.content.isEmpty()) {
+                                        s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ $error")
+                                    }
+                                }
+                            }
+                        },
+                        prefs = prefs
+                    )
+                    } catch (e: Exception) {
+                        LogStore.add(LogEntry(level = "ERROR", tag = "sendMessage", error = "Agent 崩溃: ${e.message}\n${e.stackTraceToString().take(500)}"), prefs)
+                        val s = sessions.find { it.id == sessionId }
+                        if (s != null) {
+                            val last = s.messages.lastOrNull()
+                            if (last != null && last.role == "assistant" && last.content.isEmpty()) {
+                                s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ Agent 错误: ${e.message}")
+                            }
+                        }
+                    }
+                } else {
                 streamChat(
                     baseUrl = prov.baseUrl,
                     apiKey = prov.apiKey,
@@ -794,6 +865,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     },
                     prefs = prefs
                 )
+                } // end else (non-agent)
             } catch (_: kotlinx.coroutines.CancellationException) {
                 wasCancelled = true
             }
@@ -968,16 +1040,27 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     val listState = rememberLazyListState()
     var scrollDirection by remember { mutableStateOf(0) }
     var lastScrollOffset by remember { mutableStateOf(0) }
+    var hideArrowsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemScrollOffset }
-            .collect { offset ->
-                scrollDirection = when {
-                    offset > lastScrollOffset -> 1
-                    offset < lastScrollOffset -> -1
-                    else -> 0
+        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemScrollOffset }
+            .collect { (scrolling, offset) ->
+                if (scrolling) {
+                    hideArrowsJob?.cancel()
+                    hideArrowsJob = null
+                    scrollDirection = when {
+                        offset > lastScrollOffset -> 1
+                        offset < lastScrollOffset -> -1
+                        else -> scrollDirection
+                    }
+                    lastScrollOffset = offset
+                } else if (scrollDirection != 0 && hideArrowsJob == null) {
+                    hideArrowsJob = scope.launch {
+                        kotlinx.coroutines.delay(1000)
+                        scrollDirection = 0
+                        hideArrowsJob = null
+                    }
                 }
-                lastScrollOffset = offset
             }
     }
 
@@ -1002,16 +1085,19 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             confirmButton = {
                 TextButton(onClick = {
                     val activeS = sessions.find { it.id == activeSessionId }
-                    val pid = activeS?.presetId ?: ""
+                    val defPid = loadDefaultPresetId(prefs)
+                    val pid = if (defPid.isNotEmpty()) defPid else (activeS?.presetId ?: "")
                     sessions.clear()
+                    val defaultSettings = loadDefaultSessionSettings(prefs)
                     val newSession = ChatSession(id = generateId(), title = "新对话",
-                        temperature = activeS?.temperature ?: 0.7f,
+                        temperature = activeS?.temperature ?: defaultSettings.temperature,
                         thinkingMode = activeS?.thinkingMode ?: ThinkingMode.OFF,
-                        maxTokens = activeS?.maxTokens ?: 32768,
+                        maxTokens = activeS?.maxTokens ?: defaultSettings.maxTokens,
                         followupQuestions = activeS?.followupQuestions ?: false,
-                        includeSystemTime = activeS?.includeSystemTime ?: true,
-                        presetId = pid)
-                    val opening = findRolePresetById(prefs, pid)?.openingLine
+                        includeSystemTime = activeS?.includeSystemTime ?: defaultSettings.includeSystemTime,
+                        presetId = pid,
+                        sessionSettings = defaultSettings)
+                    val opening = findRolePresetById(prefs, pid)?.effectiveOpeningLines()?.randomOrNull()
                     if (!opening.isNullOrEmpty()) {
                         newSession.messages.add(ChatMessage(role = "assistant", content = opening))
                     }
@@ -1100,6 +1186,16 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         )
     }
 
+    if (showDefaultSessionSettings) {
+        SessionSettingsDialog(
+            settings = loadDefaultSessionSettings(prefs),
+            onSettingsChange = { newSettings ->
+                saveDefaultSessionSettings(prefs, newSettings)
+            },
+            onDismiss = { showDefaultSessionSettings = false }
+        )
+    }
+
     if (showWebFetchSettings) {
         WebFetchSettingsDialog(
             config = webFetchConfig,
@@ -1169,10 +1265,12 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             onDismiss = { showSettingsHub = false },
             onOpenApi = { showSettingsHub = false; showSettings = true },
             onOpenPrefs = { showSettingsHub = false; showAppearanceSettings = true },
+            onOpenGlobalSessionSettings = { showSettingsHub = false; showDefaultSessionSettings = true },
             onOpenMemory = { showSettingsHub = false; showMemorySettings = true },
             onOpenHelp = { showSettingsHub = false; showHelp = true },
-            onOpenPresetManager = { showSettingsHub = false; showPresetManager = true },
+            onOpenPresetManager = { showSettingsHub = false; pendingEditPresetId = null; showPresetManager = true },
             onOpenWebFetch = { showSettingsHub = false; showWebFetchSettings = true },
+            onOpenSearchConfig = { showSettingsHub = false; showSearchSettings = true },
             onExport = {
                 showSettingsHub = false
                 val timestamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault())
@@ -1199,6 +1297,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             settings = activeSession.sessionSettings,
             onSettingsChange = { newSettings ->
                 activeSession.sessionSettings = newSettings
+                activeSession.includeSystemTime = newSettings.includeSystemTime
                 saveAll()
             },
             onDismiss = { showSessionSettings = false }
@@ -1229,7 +1328,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             onSelect = { presetId ->
                 activeSession.presetId = presetId
                 // 管理开场白：移除旧开场白，添加新开场白
-                val opening = findRolePresetById(prefs, presetId)?.openingLine
+                val opening = findRolePresetById(prefs, presetId)?.effectiveOpeningLines()?.randomOrNull()
                 // 移除已有的开场白消息（role == "assistant" 且是第一条且标记为开场白）
                 val firstMsg = activeSession.messages.firstOrNull()
                 if (firstMsg != null && firstMsg.role == "assistant" && activeSession.messages.size <= 2) {
@@ -1257,6 +1356,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 showPresetSelector = false
                 showPresetManager = true
             },
+            onEditPreset = { presetId ->
+                showPresetSelector = false
+                pendingEditPresetId = presetId
+                showPresetManager = true
+            },
             onDismiss = { showPresetSelector = false }
         )
     }
@@ -1264,9 +1368,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     if (showPresetManager) {
         RolePresetManagerDialog(
             prefs = prefs,
-            onDismiss = { showPresetManager = false },
+            initialEditPresetId = pendingEditPresetId,
+            onDismiss = { showPresetManager = false; pendingEditPresetId = null },
             onBackToSelector = {
                 showPresetManager = false
+                pendingEditPresetId = null
                 showPresetSelector = true
             }
         )
@@ -1277,6 +1383,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
                 SessionSidebar(
+                    prefs = prefs,
                     sessions = sessions,
                     activeSessionId = activeSessionId,
                     temperature = activeSession.temperature,
@@ -1299,16 +1406,19 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     },
                     onNewSession = {
                         val activeS = sessions.find { it.id == activeSessionId }
-                        val pid = activeS?.presetId ?: ""
+                        val defPid = loadDefaultPresetId(prefs)
+                        val pid = if (defPid.isNotEmpty()) defPid else (activeS?.presetId ?: "")
+                        val defaultSettings = loadDefaultSessionSettings(prefs)
                         val new = ChatSession(id = generateId(), title = "新对话",
-                            temperature = activeS?.temperature ?: 0.7f,
+                            temperature = activeS?.temperature ?: defaultSettings.temperature,
                             thinkingMode = activeS?.thinkingMode ?: ThinkingMode.OFF,
-                            maxTokens = activeS?.maxTokens ?: 32768,
+                            maxTokens = activeS?.maxTokens ?: defaultSettings.maxTokens,
                             followupQuestions = activeS?.followupQuestions ?: false,
-                            includeSystemTime = activeS?.includeSystemTime ?: true,
-                            presetId = pid)
+                            includeSystemTime = activeS?.includeSystemTime ?: defaultSettings.includeSystemTime,
+                            presetId = pid,
+                            sessionSettings = defaultSettings)
                         // 添加开场白
-                        val opening = findRolePresetById(prefs, pid)?.openingLine
+                        val opening = findRolePresetById(prefs, pid)?.effectiveOpeningLines()?.randomOrNull()
                         if (!opening.isNullOrEmpty()) {
                             new.messages.add(ChatMessage(role = "assistant", content = opening))
                         }
@@ -1365,12 +1475,6 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         autoScroll = it
                         prefs.edit().putBoolean("auto_scroll", it).apply()
                     },
-                    searchConfig = searchConfig,
-                    onSearchConfigChange = {
-                        searchConfig = it
-                        saveSearchConfig(prefs, it)
-                    },
-                    onShowSearchSettings = { showSearchSettings = true },
                     includeSystemTime = activeSession.includeSystemTime,
                     onIncludeSystemTimeChange = {
                         activeSession.includeSystemTime = it
@@ -1504,11 +1608,14 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlowRow(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 val modes = ThinkingMode.values()
                                 val nextMode = modes[(modes.indexOf(activeSession.thinkingMode) + 1) % modes.size]
                                 Text(
-                                    text = " · 思考${activeSession.thinkingMode.label}",
+                                    text = "思考${activeSession.thinkingMode.label}",
                                     fontSize = 11.sp,
                                     color = Color(0xFF8B5CF6),
                                     modifier = Modifier
@@ -1522,7 +1629,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                 )
                                 val presetName = findRolePresetById(prefs, activeSession.presetId)?.name ?: "角色"
                                 Text(
-                                    text = " · $presetName",
+                                    text = presetName,
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
@@ -1609,15 +1716,18 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         // 新对话按钮
                         IconButton(onClick = {
                             val activeS = sessions.find { it.id == activeSessionId }
-                            val pid = activeS?.presetId ?: ""
+                            val defPid = loadDefaultPresetId(prefs)
+                            val pid = if (defPid.isNotEmpty()) defPid else (activeS?.presetId ?: "")
+                            val defaultSettings = loadDefaultSessionSettings(prefs)
                             val new = ChatSession(id = generateId(), title = "新对话",
-                                temperature = activeS?.temperature ?: 0.7f,
+                                temperature = activeS?.temperature ?: defaultSettings.temperature,
                                 thinkingMode = activeS?.thinkingMode ?: ThinkingMode.OFF,
-                                maxTokens = activeS?.maxTokens ?: 32768,
+                                maxTokens = activeS?.maxTokens ?: defaultSettings.maxTokens,
                                 followupQuestions = activeS?.followupQuestions ?: false,
-                                includeSystemTime = activeS?.includeSystemTime ?: true,
-                                presetId = pid)
-                            val opening = findRolePresetById(prefs, pid)?.openingLine
+                                includeSystemTime = activeS?.includeSystemTime ?: defaultSettings.includeSystemTime,
+                                presetId = pid,
+                                sessionSettings = defaultSettings)
+                            val opening = findRolePresetById(prefs, pid)?.effectiveOpeningLines()?.randomOrNull()
                             if (!opening.isNullOrEmpty()) {
                                 new.messages.add(ChatMessage(role = "assistant", content = opening))
                             }
@@ -1724,7 +1834,20 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item { Spacer(Modifier.height(4.dp)) }
-                            items(activeSession.messages) { msg ->
+                            items(activeSession.messages.size) { msgIdx ->
+                                val msg = activeSession.messages[msgIdx]
+                                // 检测是否为开场白（第一条 assistant 消息，且预设有多条开场白）
+                                val isOpeningLine = msgIdx == 0 && msg.role == "assistant" &&
+                                    activeSession.messages.getOrNull(1)?.role != "assistant"
+                                val presetOpenings = if (isOpeningLine) {
+                                    findRolePresetById(prefs, activeSession.presetId)?.effectiveOpeningLines() ?: emptyList()
+                                } else emptyList()
+                                val showOpeningNav = isOpeningLine && presetOpenings.size > 1
+                                val openingCurrentIdx = if (showOpeningNav) {
+                                    presetOpenings.indexOfFirst { it == msg.content }.coerceAtLeast(0)
+                                } else 0
+
+                                Column {
                                 when (msg.role) {
                                     "search" -> SearchResultsCard(
                                         content = msg.content,
@@ -1734,18 +1857,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         content = msg.content,
                                         onViewUrl = { url -> viewingUrl = url }
                                     )
-                                    "status" -> Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(msg.content, fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                                    }
+                                    "status" -> AgentSearchResultCard(msg.content)
                                     else -> MessageBubble(
                                         message = msg,
                                         thinkingMode = activeSession.thinkingMode,
+                                        showAvatars = appConfig.showAvatars,
                                         userAvatarPath = activeSession.sessionSettings.userAvatarPath.ifEmpty { appConfig.userAvatarPath },
                                         aiAvatarPath = activeSession.sessionSettings.aiAvatarPath.ifEmpty { appConfig.aiAvatarPath },
                                         followupQuestions = followupQuestionsMap[msg.id],
@@ -1843,6 +1959,36 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         currentAltIndex = msg.currentAltIndex
                                     )
                                 }
+                                // 开场白导航：多条开场白时显示 < N/M >
+                                if (showOpeningNav) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = {
+                                            val prevIdx = if (openingCurrentIdx > 0) openingCurrentIdx - 1 else presetOpenings.size - 1
+                                            activeSession.messages[0] = msg.copy(content = presetOpenings[prevIdx])
+                                            saveAll()
+                                        }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Default.KeyboardArrowLeft, "上一条", modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                                        }
+                                        Text("${openingCurrentIdx + 1}/${presetOpenings.size}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                            modifier = Modifier.padding(horizontal = 4.dp))
+                                        IconButton(onClick = {
+                                            val nextIdx = if (openingCurrentIdx < presetOpenings.size - 1) openingCurrentIdx + 1 else 0
+                                            activeSession.messages[0] = msg.copy(content = presetOpenings[nextIdx])
+                                            saveAll()
+                                        }, modifier = Modifier.size(28.dp)) {
+                                            Icon(Icons.Default.KeyboardArrowRight, "下一条", modifier = Modifier.size(18.dp),
+                                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                                        }
+                                    }
+                                }
+                                } // Column
                             }
                             if (isStreaming) {
                                 item {
@@ -1876,7 +2022,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                     shadowElevation = 4.dp,
                                     modifier = Modifier
                                         .size(36.dp)
@@ -1887,7 +2033,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                     Icon(
                                         Icons.Default.KeyboardArrowUp, "滚到顶部",
                                         modifier = Modifier.padding(6.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = MaterialTheme.colorScheme.onPrimary
                                     )
                                 }
                             }
@@ -3361,6 +3507,46 @@ fun SearchResultsCard(
 }
 
 // ═══════════════════════════════════════════════════
+//  Agent 搜索结果卡片（可点击展开）
+// ═══════════════════════════════════════════════════
+
+@Composable
+fun AgentSearchResultCard(content: String) {
+    var expanded by remember { mutableStateOf(false) }
+    val lines = content.lines()
+    val summaryLine = lines.firstOrNull() ?: content
+    val detailLines = lines.drop(1)
+
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(summaryLine, fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    modifier = Modifier.weight(1f))
+                Spacer(Modifier.width(4.dp))
+                Text(if (expanded) "▲" else "▼", fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+            }
+            if (expanded && detailLines.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                Spacer(Modifier.height(6.dp))
+                Text(detailLines.joinToString("\n"), fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    lineHeight = 16.sp)
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════
 //  网页链接内容展示（折叠卡片）
 // ═══════════════════════════════════════════════════
 
@@ -3529,6 +3715,7 @@ fun FilePreviewDialog(
 fun MessageBubble(
     message: ChatMessage,
     thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    showAvatars: Boolean = true,
     userAvatarPath: String = "",
     aiAvatarPath: String = "",
     followupQuestions: List<String>? = null,
@@ -3555,7 +3742,7 @@ fun MessageBubble(
         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
         // 用户头像（气泡上方）
-        if (isUser) {
+        if (showAvatars && isUser) {
             Box(
                 modifier = Modifier
                     .padding(end = 14.dp, bottom = 2.dp)
@@ -3578,7 +3765,7 @@ fun MessageBubble(
             }
         }
         // AI 头像（气泡上方）
-        if (!isUser) {
+        if (showAvatars && !isUser) {
             Box(
                 modifier = Modifier
                     .padding(start = 14.dp, bottom = 2.dp)
@@ -4161,6 +4348,7 @@ fun InputBar(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SessionSidebar(
+    prefs: SharedPreferences,
     sessions: List<ChatSession>,
     activeSessionId: String,
     temperature: Float,
@@ -4187,9 +4375,6 @@ fun SessionSidebar(
     onAutoScrollChange: (Boolean) -> Unit,
     includeSystemTime: Boolean,
     onIncludeSystemTimeChange: (Boolean) -> Unit,
-    searchConfig: SearchConfig,
-    onSearchConfigChange: (SearchConfig) -> Unit,
-    onShowSearchSettings: () -> Unit,
     appConfig: AppConfig,
     onThemeChange: (String) -> Unit,
     onDarkModeChange: (Boolean) -> Unit,
@@ -4316,6 +4501,7 @@ fun SessionSidebar(
                     pinnedSessions.forEach { session ->
                         SessionItem(
                             session = session,
+                            presetName = findRolePresetById(prefs, session.presetId)?.name ?: "",
                             isActive = session.id == activeSessionId,
                             isBatchMode = isBatchMode,
                             isChecked = session.id in batchDeleteIds,
@@ -4339,6 +4525,7 @@ fun SessionSidebar(
                     normalSessions.forEach { session ->
                         SessionItem(
                             session = session,
+                            presetName = findRolePresetById(prefs, session.presetId)?.name ?: "",
                             isActive = session.id == activeSessionId,
                             isBatchMode = isBatchMode,
                             isChecked = session.id in batchDeleteIds,
@@ -4357,27 +4544,6 @@ fun SessionSidebar(
             }
         }
 
-        Divider()
-        PrefSwitchRow(
-            label = "联网搜索",
-            enabled = searchConfig.enabled,
-            onToggle = {
-                onSearchConfigChange(searchConfig.copy(enabled = !searchConfig.enabled))
-            }
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onShowSearchSettings() }
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Default.Tune, null, modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-            Spacer(Modifier.width(6.dp))
-            Text("搜索设置", fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-        }
         Divider()
 
         Row(
@@ -4462,6 +4628,7 @@ private fun SectionHeader(
 @Composable
 private fun SessionItem(
     session: ChatSession,
+    presetName: String,
     isActive: Boolean,
     isBatchMode: Boolean,
     isChecked: Boolean,
@@ -4557,6 +4724,19 @@ private fun SessionItem(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (presetName.isNotEmpty()) {
+                            Text(
+                                text = presetName,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f), RoundedCornerShape(3.dp))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         Text(
                             text = "${msgCount}\u6761\u6d88\u606f",
                             fontSize = 11.sp,
@@ -5326,6 +5506,21 @@ fun AppearanceSettingsDialog(
                                     onCheckedChange = { onConfigChange(appConfig.copy(useDynamicColor = it)) }
                                 )
                             }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("显示头像", fontSize = 14.sp)
+                                    Text("聊天消息旁显示用户和 AI 头像", fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                                }
+                                Switch(
+                                    checked = appConfig.showAvatars,
+                                    onCheckedChange = { onConfigChange(appConfig.copy(showAvatars = it)) }
+                                )
+                            }
                         }
                     }
                 }
@@ -5937,10 +6132,12 @@ fun SettingsHubDialog(
     onDismiss: () -> Unit,
     onOpenApi: () -> Unit,
     onOpenPrefs: () -> Unit,
+    onOpenGlobalSessionSettings: () -> Unit = {},
     onOpenMemory: () -> Unit,
     onOpenHelp: () -> Unit = {},
     onOpenPresetManager: () -> Unit = {},
     onOpenWebFetch: () -> Unit = {},
+    onOpenSearchConfig: () -> Unit = {},
     onExport: () -> Unit = {},
     onImport: () -> Unit = {},
     onOpenLogs: () -> Unit = {}
@@ -5962,8 +6159,10 @@ fun SettingsHubDialog(
                     .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SettingsEntryButton(Icons.Default.Cloud, "API 设置", "管理提供商、模型、API密钥", onOpenApi)
                     SettingsEntryButton(Icons.Default.Tune, "偏好设置", "温度、思考模式、主题、外观", onOpenPrefs)
+                    SettingsEntryButton(Icons.Default.Settings, "全局会话设置", "新会话的默认参数：温度、Token、搜索等", onOpenGlobalSessionSettings)
                     SettingsEntryButton(Icons.Default.Face, "角色预设", "30个内置角色 + 自定义预设，定义 AI 行为风格", onOpenPresetManager)
                     SettingsEntryButton(Icons.Default.Bookmark, "记忆系统", "跨对话记忆，自动注入系统提示词", onOpenMemory)
+                    SettingsEntryButton(Icons.Default.Search, "联网搜索配置", "SearXNG 实例、搜索结果数量", onOpenSearchConfig)
                     SettingsEntryButton(Icons.Default.Refresh, "网页抓取设置", "配置触发词，自动抓取网页内容辅助 AI 回答", onOpenWebFetch)
                     SettingsEntryButton(Icons.Default.Info, "使用教程", "功能说明与操作指南", onOpenHelp)
                     Divider(modifier = Modifier.padding(vertical = 4.dp))
@@ -6102,15 +6301,20 @@ fun RolePresetSelectorDialog(
     currentPresetId: String,
     onSelect: (String) -> Unit,
     onManage: () -> Unit,
+    onEditPreset: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val allPresets = remember { getAllRolePresets(prefs) }
+    val customPresetsList = remember { loadCustomPresets(prefs) } // already newest-first
     val categories = allPresets.map { it.category }.distinct()
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var showCustomOnly by remember { mutableStateOf(false) }
+    var defaultPresetId by remember { mutableStateOf(loadDefaultPresetId(prefs)) }
 
-    val filteredPresets = remember(searchQuery, selectedCategory, categories) {
-        allPresets.filter { preset ->
+    val filteredPresets = remember(searchQuery, selectedCategory, showCustomOnly, categories) {
+        val base = if (showCustomOnly) customPresetsList else allPresets
+        base.filter { preset ->
             (searchQuery.isBlank() || preset.name.contains(searchQuery, ignoreCase = true) ||
                 preset.description.contains(searchQuery, ignoreCase = true)) &&
             (selectedCategory == null || preset.category == selectedCategory)
@@ -6145,29 +6349,44 @@ fun RolePresetSelectorDialog(
                     leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(20.dp)) }
                 )
                 Spacer(Modifier.height(8.dp))
+                // Tab index: 0=自定义, 1=全部, 2+=categories
+                val currentTabIndex = when {
+                    showCustomOnly -> 0
+                    selectedCategory == null -> 1
+                    else -> categories.indexOf(selectedCategory) + 2
+                }
                 ScrollableTabRow(
-                    selectedTabIndex = if (selectedCategory == null) 0 else categories.indexOf(selectedCategory) + 1,
+                    selectedTabIndex = currentTabIndex,
                     modifier = Modifier.fillMaxWidth(),
                     edgePadding = 16.dp,
                     divider = {}
                 ) {
                     Tab(
-                        selected = selectedCategory == null,
-                        onClick = { selectedCategory = null },
+                        selected = showCustomOnly,
+                        onClick = { showCustomOnly = true; selectedCategory = null },
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    ) {
+                        Text("自定义", fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp),
+                            color = if (showCustomOnly) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                    }
+                    Tab(
+                        selected = !showCustomOnly && selectedCategory == null,
+                        onClick = { showCustomOnly = false; selectedCategory = null },
                         modifier = Modifier.padding(horizontal = 4.dp)
                     ) {
                         Text("全部", fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp),
-                            color = if (selectedCategory == null) MaterialTheme.colorScheme.primary
+                            color = if (!showCustomOnly && selectedCategory == null) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                     }
                     categories.forEach { cat ->
                         Tab(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
+                            selected = !showCustomOnly && selectedCategory == cat,
+                            onClick = { showCustomOnly = false; selectedCategory = cat },
                             modifier = Modifier.padding(horizontal = 4.dp)
                         ) {
                             Text(cat, fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp),
-                                color = if (selectedCategory == cat) MaterialTheme.colorScheme.primary
+                                color = if (!showCustomOnly && selectedCategory == cat) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                         }
                     }
@@ -6217,6 +6436,21 @@ fun RolePresetSelectorDialog(
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
+                                val isDefault = preset.id == defaultPresetId
+                                IconButton(onClick = {
+                                    defaultPresetId = if (isDefault) "" else preset.id
+                                    saveDefaultPresetId(prefs, defaultPresetId)
+                                }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (isDefault) Color(0xFFF59E0B)
+                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f))
+                                }
+                                IconButton(onClick = { onEditPreset(preset.id) },
+                                    modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.Edit, "编辑预设", modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(4.dp),
                                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
@@ -6246,14 +6480,17 @@ fun RolePresetSelectorDialog(
 @Composable
 fun RolePresetManagerDialog(
     prefs: SharedPreferences,
+    initialEditPresetId: String? = null,
     onDismiss: () -> Unit,
     onBackToSelector: () -> Unit
 ) {
     var customPresets by remember { mutableStateOf(loadCustomPresets(prefs)) }
+    var defaultPresetId by remember { mutableStateOf(loadDefaultPresetId(prefs)) }
     var showAddEdit by remember { mutableStateOf(false) }
     var editingPreset by remember { mutableStateOf<PresetTemplate?>(null) }
     var showCopyBuiltIn by remember { mutableStateOf(false) }
     var deleteConfirmId by remember { mutableStateOf<String?>(null) }
+    var importError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
 
     // Fields for the inline edit form
@@ -6261,10 +6498,39 @@ fun RolePresetManagerDialog(
     var editCategory by remember { mutableStateOf("🔧 工具") }
     var editDescription by remember { mutableStateOf("") }
     var editSystemPrompt by remember { mutableStateOf("") }
-    var editOpening by remember { mutableStateOf("") }
+    var editOpenings by remember { mutableStateOf(mutableListOf("")) }
+    var editOpeningIndex by remember { mutableStateOf(0) }
 
     fun persistCustomPresets() {
         saveCustomPresets(prefs, customPresets)
+    }
+
+    val importPresetLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                // 获取文件名
+                val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx) else null
+                } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "unknown"
+
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null) {
+                    val preset = importCharaCard(bytes, fileName)
+                    if (preset != null) {
+                        customPresets = listOf(preset) + customPresets
+                        persistCustomPresets()
+                        Toast.makeText(context, "已导入「${preset.name}」", Toast.LENGTH_SHORT).show()
+                    } else {
+                        importError = "无法解析角色卡文件\n支持格式：JSON（chara_card_v2）或 PNG（嵌入角色数据）"
+                    }
+                }
+            } catch (e: Exception) {
+                importError = "导入失败: ${e.message}"
+            }
+        }
     }
 
     fun openEditDialog(preset: PresetTemplate?) {
@@ -6274,34 +6540,55 @@ fun RolePresetManagerDialog(
             editCategory = preset.category
             editDescription = preset.description
             editSystemPrompt = preset.systemPrompt
-            editOpening = preset.openingLine
+            val lines = preset.effectiveOpeningLines()
+            editOpenings = lines.toMutableList().ifEmpty { mutableListOf("") }
+            editOpeningIndex = 0
         } else {
             editName = ""
             editCategory = "🔧 工具"
             editDescription = ""
             editSystemPrompt = ""
-            editOpening = ""
+            editOpenings = mutableListOf("")
+            editOpeningIndex = 0
         }
         showAddEdit = true
+    }
+
+    // Auto-open edit form for a specific preset (from selector's edit button)
+    LaunchedEffect(initialEditPresetId) {
+        if (initialEditPresetId != null && !showAddEdit) {
+            val allPreset = getAllRolePresets(prefs).find { it.id == initialEditPresetId }
+            if (allPreset != null) {
+                openEditDialog(allPreset)
+            }
+        }
     }
 
     fun saveEdit() {
         val presetRef = editingPreset
         if (editName.isNotBlank() && editSystemPrompt.isNotBlank()) {
             val id = presetRef?.id ?: "custom_${System.currentTimeMillis()}"
+            val filteredOpenings = editOpenings.map { it.trim() }.filter { it.isNotEmpty() }
             val newPreset = PresetTemplate(
                 id = id,
                 name = editName.trim(),
                 category = editCategory,
-                isBuiltIn = false,
+                isBuiltIn = presetRef?.isBuiltIn ?: false,
                 description = editDescription.trim(),
                 systemPrompt = editSystemPrompt.trim(),
-                openingLine = editOpening.trim()
+                openingLine = filteredOpenings.firstOrNull() ?: "",
+                openingLines = filteredOpenings
             )
             if (presetRef != null) {
-                customPresets = customPresets.map { if (it.id == presetRef.id) newPreset else it }
+                val existing = customPresets.find { it.id == presetRef.id }
+                if (existing != null) {
+                    customPresets = customPresets.map { if (it.id == presetRef.id) newPreset else it }
+                } else {
+                    // Editing a built-in preset: add as custom override
+                    customPresets = listOf(newPreset) + customPresets
+                }
             } else {
-                customPresets = customPresets + newPreset
+                customPresets = listOf(newPreset) + customPresets
             }
             persistCustomPresets()
         }
@@ -6401,32 +6688,58 @@ fun RolePresetManagerDialog(
                 supportingText = { Text("此内容将作为 system prompt 发送给 AI，支持 Markdown 格式") }
             )
 
-            OutlinedTextField(
-                value = editOpening, onValueChange = { editOpening = it },
-                label = { Text("开场白 (选填)") },
-                placeholder = { Text("对话开始时显示的消息，不会发送给 AI") },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                maxLines = 2
-            )
-
-            if (editSystemPrompt.isNotEmpty()) {
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                    )
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text("系统 Prompt 预览", fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.height(4.dp))
-                        Text(editSystemPrompt.take(300) + if (editSystemPrompt.length > 300) "..." else "",
-                            fontSize = 11.sp,
-                            maxLines = 10,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
-                    }
+            // 多开场白编辑
+            Text("开场白 (选填)", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            Text("对话开始时显示的消息，不会发送给 AI", fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+            Row(verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()) {
+                IconButton(onClick = {
+                    if (editOpeningIndex > 0) editOpeningIndex--
+                }, enabled = editOpeningIndex > 0, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.KeyboardArrowLeft, "上一个", modifier = Modifier.size(18.dp))
                 }
+                Text("${editOpeningIndex + 1}/${editOpenings.size}", fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 4.dp))
+                IconButton(onClick = {
+                    if (editOpeningIndex < editOpenings.size - 1) editOpeningIndex++
+                }, enabled = editOpeningIndex < editOpenings.size - 1, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.KeyboardArrowRight, "下一个", modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(4.dp))
+                IconButton(onClick = {
+                    editOpenings = editOpenings.toMutableList().also { it.add(editOpeningIndex + 1, "") }
+                    editOpeningIndex++
+                }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Add, "添加开场白", modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(onClick = {
+                    if (editOpenings.size > 1) {
+                        editOpenings = editOpenings.toMutableList().also { it.removeAt(editOpeningIndex) }
+                        if (editOpeningIndex >= editOpenings.size) editOpeningIndex = editOpenings.size - 1
+                    } else {
+                        editOpenings = mutableListOf("")
+                    }
+                }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Delete, "删除开场白", modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (editOpenings.isNotEmpty()) {
+                OutlinedTextField(
+                    value = editOpenings.getOrElse(editOpeningIndex) { "" },
+                    onValueChange = { newValue ->
+                        editOpenings = editOpenings.toMutableList().also {
+                            if (editOpeningIndex < it.size) it[editOpeningIndex] = newValue
+                        }
+                    },
+                    placeholder = { Text("输入第 ${editOpeningIndex + 1} 条开场白") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                    maxLines = 3
+                )
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -6478,11 +6791,23 @@ fun RolePresetManagerDialog(
                 Spacer(Modifier.width(4.dp))
                 Text("复制内置预设作为自定义", fontSize = 11.sp)
             }
+            TextButton(onClick = { importPresetLauncher.launch(arrayOf("application/json", "image/png")) }) {
+                Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("从文件导入角色卡 (JSON / PNG)", fontSize = 11.sp)
+            }
 
             Spacer(Modifier.height(8.dp))
 
-            Text("自定义预设", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("自定义预设", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = { openEditDialog(null) }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Add, "新建预设", modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                }
+            }
 
             if (customPresets.isEmpty()) {
                 Text("暂无自定义预设，点击下方按钮添加。", fontSize = 12.sp,
@@ -6522,6 +6847,16 @@ fun RolePresetManagerDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                        val isDefault = preset.id == defaultPresetId
+                        IconButton(onClick = {
+                            defaultPresetId = if (isDefault) "" else preset.id
+                            saveDefaultPresetId(prefs, defaultPresetId)
+                        }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
+                                modifier = Modifier.size(18.dp),
+                                tint = if (isDefault) Color(0xFFF59E0B)
+                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
                         }
                         IconButton(onClick = { openEditDialog(preset) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.Edit, "编辑", modifier = Modifier.size(18.dp),
@@ -6569,7 +6904,7 @@ fun RolePresetManagerDialog(
                                         id = "custom_${System.currentTimeMillis()}",
                                         isBuiltIn = false
                                     )
-                                    customPresets = customPresets + newPreset
+                                    customPresets = listOf(newPreset) + customPresets
                                     persistCustomPresets()
                                     showCopyBuiltIn = false
                                     Toast.makeText(context, "已复制「${builtin.name}」", Toast.LENGTH_SHORT).show()
@@ -6623,6 +6958,18 @@ fun RolePresetManagerDialog(
             },
             dismissButton = {
                 TextButton(onClick = { deleteConfirmId = null }) { Text("取消") }
+            }
+        )
+    }
+
+    // Import error — AlertDialog
+    if (importError != null) {
+        AlertDialog(
+            onDismissRequest = { importError = null },
+            title = { Text("导入失败") },
+            text = { Text(importError!!) },
+            confirmButton = {
+                TextButton(onClick = { importError = null }) { Text("确定") }
             }
         )
     }
@@ -6799,6 +7146,9 @@ fun SessionSettingsDialog(
     var maxTok by remember { mutableStateOf(settings.maxTokens.toFloat()) }
     var stream by remember { mutableStateOf(settings.streamOutput) }
     var autoReplies by remember { mutableStateOf(settings.autoGenerateReplies) }
+    var agentSearch by remember { mutableStateOf(settings.agentSearchEnabled) }
+    var agentMaxRounds by remember { mutableStateOf(settings.agentSearchMaxRounds.toFloat()) }
+    var incTime by remember { mutableStateOf(settings.includeSystemTime) }
     var userAv by remember { mutableStateOf(settings.userAvatarPath) }
     var aiAv by remember { mutableStateOf(settings.aiAvatarPath) }
     var bgPath by remember { mutableStateOf(settings.chatBackgroundPath) }
@@ -6837,6 +7187,9 @@ fun SessionSettingsDialog(
             maxTokens = maxTok.toInt(),
             streamOutput = stream,
             autoGenerateReplies = autoReplies,
+            agentSearchEnabled = agentSearch,
+            agentSearchMaxRounds = agentMaxRounds.toInt(),
+            includeSystemTime = incTime,
             userAvatarPath = userAv,
             aiAvatarPath = aiAv,
             chatBackgroundPath = bgPath
@@ -6913,6 +7266,37 @@ fun SessionSettingsDialog(
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                         }
                         Switch(checked = autoReplies, onCheckedChange = { autoReplies = it })
+                    }
+                    // 插入当前时间
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("插入当前时间", fontSize = 14.sp)
+                            Text("发送消息时自动附带当前时间信息", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        }
+                        Switch(checked = incTime, onCheckedChange = { incTime = it })
+                    }
+                    Divider()
+                    // Agent 能力
+                    Text("Agent 能力", fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("联网搜索工具", fontSize = 14.sp)
+                            Text("AI 自动判断是否需要搜索，支持多轮搜索", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        }
+                        Switch(checked = agentSearch, onCheckedChange = { agentSearch = it })
+                    }
+                    if (agentSearch) {
+                        SettingSliderWithInput("最大搜索轮数",
+                            value = agentMaxRounds.toInt().toString(),
+                            onValueChange = { agentMaxRounds = it.toFloatOrNull()?.coerceIn(1f, 20f) ?: agentMaxRounds },
+                            sliderValue = agentMaxRounds,
+                            onSliderChange = { agentMaxRounds = it },
+                            valueRange = 1f..20f, steps = 18)
                     }
                     Divider()
                     Text("头像与背景", fontSize = 14.sp, fontWeight = FontWeight.Medium,
