@@ -282,6 +282,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     var showLogs by remember { mutableStateOf(false) }
     var showSessionSettings by remember { mutableStateOf(false) }
     var showDefaultSessionSettings by remember { mutableStateOf(false) }
+    var showFullscreenInput by remember { mutableStateOf(false) }
     var viewingUrl by remember { mutableStateOf<String?>(null) }
     var pendingRenameSessionId by remember { mutableStateOf<String?>(null) }
     var batchDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1193,6 +1194,18 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 saveDefaultSessionSettings(prefs, newSettings)
             },
             onDismiss = { showDefaultSessionSettings = false }
+        )
+    }
+
+    // 全屏编辑 - 消息输入
+    if (showFullscreenInput) {
+        FullScreenEditDialog(
+            title = "编辑消息",
+            initialText = input,
+            maxLength = 20000,
+            placeholder = "输入消息...",
+            onSave = { input = it; showFullscreenInput = false },
+            onDismiss = { showFullscreenInput = false }
         )
     }
 
@@ -2170,7 +2183,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         searchConfig = new
                         saveSearchConfig(prefs, new)
                     },
-                    onAttachFile = { filePickerLauncher.launch(arrayOf("*/*")) }
+                    onAttachFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onFullscreen = { showFullscreenInput = true }
                 )
             }
         }
@@ -4283,7 +4297,8 @@ fun InputBar(
     isStreaming: Boolean,
     searchEnabled: Boolean,
     onToggleSearch: () -> Unit,
-    onAttachFile: () -> Unit
+    onAttachFile: () -> Unit,
+    onFullscreen: (() -> Unit)? = null
 ) {
     Surface(tonalElevation = 3.dp, shadowElevation = 8.dp) {
         Row(
@@ -4316,6 +4331,17 @@ fun InputBar(
                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp),
                 maxLines = 4
             )
+
+            // 全屏按钮：文本超过 2 行时显示
+            if (onFullscreen != null && value.count { it == '\n' } >= 1) {
+                IconButton(
+                    onClick = onFullscreen,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Text("⛶", fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
 
             IconButton(
                 onClick = onToggleSearch,
@@ -4781,7 +4807,7 @@ private fun SessionItem(
             DropdownMenuItem(
                 text = { Text("\u91cd\u547d\u540d") },
                 onClick = onRename,
-                leadingIcon = { Icon(Icons.Default.Edit, null, modifier = Modifier.size(18.dp)) }
+                leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp)) }
             )
             DropdownMenuItem(
                 text = { Text(if (session.pinned) "\u53d6\u6d88\u7f6e\u9876" else "\u7f6e\u9876") },
@@ -5535,7 +5561,7 @@ fun AppearanceSettingsDialog(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.FormatSize, null,
+                            Icon(Icons.Default.Refresh, null,
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(8.dp))
@@ -6500,6 +6526,8 @@ fun RolePresetManagerDialog(
     var editSystemPrompt by remember { mutableStateOf("") }
     var editOpenings by remember { mutableStateOf(mutableListOf("")) }
     var editOpeningIndex by remember { mutableStateOf(0) }
+    var showFullscreenSystemPrompt by remember { mutableStateOf(false) }
+    var showFullscreenOpening by remember { mutableStateOf(false) }
 
     fun persistCustomPresets() {
         saveCustomPresets(prefs, customPresets)
@@ -6685,6 +6713,12 @@ fun RolePresetManagerDialog(
                 placeholder = { Text("完整的 system prompt，定义 AI 的角色、行为规则、输出格式...") },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                 maxLines = 15,
+                trailingIcon = {
+                    IconButton(onClick = { showFullscreenSystemPrompt = true }, modifier = Modifier.size(24.dp)) {
+                        Text("⛶", fontSize = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                    }
+                },
                 supportingText = { Text("此内容将作为 system prompt 发送给 AI，支持 Markdown 格式") }
             )
 
@@ -6738,7 +6772,13 @@ fun RolePresetManagerDialog(
                     },
                     placeholder = { Text("输入第 ${editOpeningIndex + 1} 条开场白") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                    maxLines = 3
+                    maxLines = 3,
+                    trailingIcon = {
+                        IconButton(onClick = { showFullscreenOpening = true }, modifier = Modifier.size(24.dp)) {
+                            Text("⛶", fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        }
+                    }
                 )
             }
 
@@ -6974,6 +7014,35 @@ fun RolePresetManagerDialog(
         )
     }
 
+    // 全屏编辑 - 系统提示词
+    if (showFullscreenSystemPrompt) {
+        FullScreenEditDialog(
+            title = "编辑系统提示词",
+            initialText = editSystemPrompt,
+            maxLength = 20000,
+            placeholder = "完整的 system prompt，定义 AI 的角色、行为规则、输出格式...",
+            onSave = { editSystemPrompt = it; showFullscreenSystemPrompt = false },
+            onDismiss = { showFullscreenSystemPrompt = false }
+        )
+    }
+
+    // 全屏编辑 - 开场白
+    if (showFullscreenOpening) {
+        FullScreenEditDialog(
+            title = "编辑开场白",
+            initialText = editOpenings.getOrElse(editOpeningIndex) { "" },
+            maxLength = 20000,
+            placeholder = "输入第 ${editOpeningIndex + 1} 条开场白",
+            onSave = { newText ->
+                editOpenings = editOpenings.toMutableList().also {
+                    if (editOpeningIndex < it.size) it[editOpeningIndex] = newText
+                }
+                showFullscreenOpening = false
+            },
+            onDismiss = { showFullscreenOpening = false }
+        )
+    }
+
         } // Surface
     } // Dialog
 }
@@ -7107,6 +7176,75 @@ fun HelpDialog(onDismiss: () -> Unit) {
                     ))
 
                     Spacer(Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════
+//  全屏编辑弹窗
+// ═══════════════════════════════════════════════════
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FullScreenEditDialog(
+    title: String,
+    initialText: String,
+    maxLength: Int = Int.MAX_VALUE,
+    placeholder: String = "",
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember { mutableStateOf(initialText) }
+    val context = LocalContext.current
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // 标题栏
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("取消", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
+                    Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                    TextButton(onClick = {
+                        if (text.length > maxLength) {
+                            Toast.makeText(context, "超出字数限制 ($maxLength)", Toast.LENGTH_SHORT).show()
+                        } else {
+                            onSave(text)
+                        }
+                    }) {
+                        Text("保存", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Divider()
+                // 文本编辑区
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= maxLength + 100) text = it },
+                    modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = if (placeholder.isNotEmpty()) {{ Text(placeholder) }} else null,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 15.sp, lineHeight = 22.sp),
+                )
+                // 底部字数统计
+                Divider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .navigationBarsPadding()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = "${text.length}/$maxLength",
+                        fontSize = 12.sp,
+                        color = if (text.length > maxLength) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                    )
                 }
             }
         }

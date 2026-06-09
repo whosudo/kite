@@ -29,7 +29,8 @@ fun InputBar(
     isStreaming: Boolean,
     searchEnabled: Boolean,
     onToggleSearch: () -> Unit,
-    onAttachFile: () -> Unit
+    onAttachFile: () -> Unit,
+    onFullscreen: (() -> Unit)? = null
 ) {
     Surface(tonalElevation = 3.dp, shadowElevation = 8.dp) {
         Row(
@@ -62,6 +63,16 @@ fun InputBar(
                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp),
                 maxLines = 4
             )
+
+            if (onFullscreen != null && value.count { it == '\n' } >= 1) {
+                IconButton(
+                    onClick = onFullscreen,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Text("⛶", fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
 
             IconButton(
                 onClick = onToggleSearch,
