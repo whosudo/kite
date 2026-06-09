@@ -4807,7 +4807,7 @@ private fun SessionItem(
             DropdownMenuItem(
                 text = { Text("\u91cd\u547d\u540d") },
                 onClick = onRename,
-                leadingIcon = { Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp)) }
+                leadingIcon = { Icon(Icons.Default.Edit, null, modifier = Modifier.size(18.dp)) }
             )
             DropdownMenuItem(
                 text = { Text(if (session.pinned) "\u53d6\u6d88\u7f6e\u9876" else "\u7f6e\u9876") },
@@ -5561,7 +5561,7 @@ fun AppearanceSettingsDialog(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Refresh, null,
+                            Icon(Icons.Default.FormatSize, null,
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(8.dp))
