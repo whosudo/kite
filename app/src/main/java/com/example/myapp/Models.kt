@@ -1595,9 +1595,20 @@ data class TestResult(val model: String, val success: Boolean, val message: Stri
 
 data class SearchConfig(
     var enabled: Boolean = false,
+    var engine: String = "searxng",
     var instanceUrl: String = "https://searx.be",
+    var apiKey: String = "",
     var resultCount: Int = 10
 )
+
+enum class SearchEngine(val label: String, val needsKey: Boolean) {
+    SEARXNG("SearXNG (免费自建)", false),
+    BING("Bing (免费)", false),
+    SOGOU("搜狗 (免费)", false),
+    SO360("360搜索 (免费)", false),
+    TAVILY("Tavily (付费)", true),
+    DUCKDUCKGO("DuckDuckGo (免费)", false)
+}
 
 data class SearchResult(
     val title: String,

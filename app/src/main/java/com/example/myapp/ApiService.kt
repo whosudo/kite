@@ -454,50 +454,269 @@ suspend fun testModel(
     }
 }
 
-// ─── 联网搜索（SearXNG）──────────────────────────
+// ─── 联网搜索（多引擎支持）──────────────────────────
 
 suspend fun searchWeb(
     query: String,
     config: SearchConfig
 ): List<SearchResult> = withContext(Dispatchers.IO) {
     try {
-        val url = "${config.instanceUrl.trimEnd('/')}/search?" +
-                "q=${java.net.URLEncoder.encode(query, "UTF-8")}" +
-                "&format=json&pageno=1"
-
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json")
-            .get()
-            .build()
-
-        val client = httpClient.newBuilder()
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-
-        val response = client.newCall(request).execute()
-        try {
-            if (!response.isSuccessful) return@withContext emptyList()
-
-            val body = response.body?.string() ?: return@withContext emptyList()
-            val json = gson.fromJson(body, com.google.gson.JsonObject::class.java)
-            val results = json.getAsJsonArray("results") ?: return@withContext emptyList()
-
-            results.take(config.resultCount.coerceAtLeast(1)).mapNotNull { item ->
-                try {
-                    val obj = item.asJsonObject
-                    SearchResult(
-                        title = obj.get("title")?.asString ?: "",
-                        url = obj.get("url")?.asString ?: "",
-                        content = obj.get("content")?.asString ?: ""
-                    )
-                } catch (_: Exception) { null }
-            }
-        } finally {
-            response.close()
+        val engine = try { SearchEngine.valueOf(config.engine.uppercase()) } catch (_: Exception) { SearchEngine.SEARXNG }
+        when (engine) {
+            SearchEngine.SEARXNG -> searchSearXNG(query, config)
+            SearchEngine.BING -> searchBing(query, config.resultCount)
+            SearchEngine.SOGOU -> searchSogou(query, config.resultCount)
+            SearchEngine.SO360 -> search360(query, config.resultCount)
+            SearchEngine.TAVILY -> searchTavily(query, config.resultCount, config.apiKey)
+            SearchEngine.DUCKDUCKGO -> searchDuckDuckGo(query, config.resultCount)
         }
     } catch (_: Exception) {
         emptyList()
+    }
+}
+
+// ─── SearXNG ───────────────────────────────────────
+
+private suspend fun searchSearXNG(query: String, config: SearchConfig): List<SearchResult> {
+    val url = "${config.instanceUrl.trimEnd('/')}/search?" +
+            "q=${java.net.URLEncoder.encode(query, "UTF-8")}" +
+            "&format=json&pageno=1"
+
+    val request = Request.Builder()
+        .url(url)
+        .header("Accept", "application/json")
+        .get()
+        .build()
+
+    val client = httpClient.newBuilder().readTimeout(15, TimeUnit.SECONDS).build()
+    val response = client.newCall(request).execute()
+    try {
+        if (!response.isSuccessful) return emptyList()
+        val body = response.body?.string() ?: return emptyList()
+        val json = gson.fromJson(body, com.google.gson.JsonObject::class.java)
+        val results = json.getAsJsonArray("results") ?: return emptyList()
+        return results.take(config.resultCount.coerceAtLeast(1)).mapNotNull { item ->
+            try {
+                val obj = item.asJsonObject
+                SearchResult(
+                    title = obj.get("title")?.asString ?: "",
+                    url = obj.get("url")?.asString ?: "",
+                    content = obj.get("content")?.asString ?: ""
+                )
+            } catch (_: Exception) { null }
+        }
+    } finally {
+        response.close()
+    }
+}
+
+// ─── Bing ──────────────────────────────────────────
+
+private suspend fun searchBing(query: String, count: Int): List<SearchResult> {
+    val url = "https://www.bing.com/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}&count=$count"
+    val request = Request.Builder()
+        .url(url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+        .header("Referer", "https://www.bing.com/")
+        .get()
+        .build()
+
+    val client = httpClient.newBuilder().readTimeout(15, TimeUnit.SECONDS).followRedirects(true).build()
+    val response = client.newCall(request).execute()
+    try {
+        if (!response.isSuccessful) return emptyList()
+        val html = response.body?.string() ?: return emptyList()
+        val results = mutableListOf<SearchResult>()
+        val itemRe = Regex("""<li class="b_algo"[^>]*>([\s\S]*?)</li>""", RegexOption.IGNORE_CASE)
+        val aRe = Regex("""<h2[^>]*><a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val snipRe = Regex("""<p[^>]*class="[^"]*b_lineclamp[^"]*"[^>]*>([\s\S]*?)</p>""", RegexOption.IGNORE_CASE)
+
+        for (match in itemRe.findAll(html)) {
+            if (results.size >= count) break
+            val block = match.groupValues[1]
+            val aMatch = aRe.find(block) ?: continue
+            val href = aMatch.groupValues[1]
+            if (href.startsWith("/") || href.startsWith("javascript:")) continue
+            val title = aMatch.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            val snippet = snipRe.find(block)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim() ?: ""
+            if (title.isNotEmpty()) {
+                results.add(SearchResult(title = title, url = href, content = snippet.take(500)))
+            }
+        }
+        return results
+    } finally {
+        response.close()
+    }
+}
+
+// ─── 搜狗 ──────────────────────────────────────────
+
+private suspend fun searchSogou(query: String, count: Int): List<SearchResult> {
+    val url = "https://www.sogou.com/web?query=${java.net.URLEncoder.encode(query, "UTF-8")}"
+    val request = Request.Builder()
+        .url(url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
+        .header("Referer", "https://www.sogou.com/")
+        .get()
+        .build()
+
+    val client = httpClient.newBuilder().readTimeout(15, TimeUnit.SECONDS).followRedirects(true).build()
+    val response = client.newCall(request).execute()
+    try {
+        if (!response.isSuccessful) return emptyList()
+        val html = response.body?.string() ?: return emptyList()
+        val results = mutableListOf<SearchResult>()
+        val itemRe = Regex("""<div class="vrwrap"[^>]*>([\s\S]*?)</div><!--STATUS""", RegexOption.IGNORE_CASE)
+        val aRe = Regex("""<h3[^>]*class="vr-title"[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val snipRe = Regex("""<div class="fz-mid[^"]*"[^>]*>([\s\S]*?)</div>""", RegexOption.IGNORE_CASE)
+
+        for (match in itemRe.findAll(html)) {
+            if (results.size >= count) break
+            val block = match.groupValues[1]
+            val aMatch = aRe.find(block) ?: continue
+            var href = aMatch.groupValues[1]
+            if (href.startsWith("/")) href = "https://www.sogou.com$href"
+            val title = aMatch.groupValues[2].replace(Regex("""<[^>]+>|<!--[\s\S]*?-->"""), "").trim()
+            val snippet = snipRe.find(block)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim() ?: ""
+            if (title.isNotEmpty()) {
+                results.add(SearchResult(title = title, url = href, content = snippet.take(500)))
+            }
+        }
+        return results
+    } finally {
+        response.close()
+    }
+}
+
+// ─── 360搜索 ───────────────────────────────────────
+
+private suspend fun search360(query: String, count: Int): List<SearchResult> {
+    val url = "https://www.so.com/s?q=${java.net.URLEncoder.encode(query, "UTF-8")}"
+    val request = Request.Builder()
+        .url(url)
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "zh-CN,zh;q=0.9")
+        .header("Referer", "https://www.so.com/")
+        .get()
+        .build()
+
+    val client = httpClient.newBuilder().readTimeout(15, TimeUnit.SECONDS).followRedirects(true).build()
+    val response = client.newCall(request).execute()
+    try {
+        if (!response.isSuccessful) return emptyList()
+        val html = response.body?.string() ?: return emptyList()
+        val results = mutableListOf<SearchResult>()
+        val itemRe = Regex("""<li class="res-list">([\s\S]*?)</li>""", RegexOption.IGNORE_CASE)
+        val aRe = Regex("""<h3[^>]*>[\s\S]*?<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val snipRe = Regex("""<span class="res-list-summary"[^>]*>([\s\S]*?)</span>""", RegexOption.IGNORE_CASE)
+
+        for (match in itemRe.findAll(html)) {
+            if (results.size >= count) break
+            val block = match.groupValues[1]
+            val aMatch = aRe.find(block) ?: continue
+            val href = aMatch.groupValues[1]
+            val title = aMatch.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
+            val snippet = snipRe.find(block)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim() ?: ""
+            if (title.isNotEmpty()) {
+                results.add(SearchResult(title = title, url = href, content = snippet.take(500)))
+            }
+        }
+        return results
+    } finally {
+        response.close()
+    }
+}
+
+// ─── Tavily ────────────────────────────────────────
+
+private suspend fun searchTavily(query: String, count: Int, apiKey: String): List<SearchResult> {
+    if (apiKey.isBlank()) return emptyList()
+    val body = JsonObject().apply {
+        addProperty("api_key", apiKey)
+        addProperty("query", query)
+        addProperty("max_results", count)
+        addProperty("search_depth", "basic")
+        addProperty("include_answer", false)
+        addProperty("include_raw_content", false)
+    }
+    val request = Request.Builder()
+        .url("https://api.tavily.com/search")
+        .header("Content-Type", "application/json")
+        .post(body.toString().toRequestBody(JSON))
+        .build()
+
+    val client = httpClient.newBuilder().readTimeout(15, TimeUnit.SECONDS).build()
+    val response = client.newCall(request).execute()
+    try {
+        if (!response.isSuccessful) return emptyList()
+        val respBody = response.body?.string() ?: return emptyList()
+        val json = gson.fromJson(respBody, com.google.gson.JsonObject::class.java)
+        val results = json.getAsJsonArray("results") ?: return emptyList()
+        return results.take(count).mapNotNull { item ->
+            try {
+                val obj = item.asJsonObject
+                SearchResult(
+                    title = obj.get("title")?.asString ?: "",
+                    url = obj.get("url")?.asString ?: "",
+                    content = obj.get("content")?.asString ?: ""
+                )
+            } catch (_: Exception) { null }
+        }
+    } finally {
+        response.close()
+    }
+}
+
+// ─── DuckDuckGo ────────────────────────────────────
+
+private suspend fun searchDuckDuckGo(query: String, count: Int): List<SearchResult> {
+    val url = "https://api.duckduckgo.com/?q=${java.net.URLEncoder.encode(query, "UTF-8")}&format=json&no_redirect=1&no_html=1"
+    val request = Request.Builder()
+        .url(url)
+        .header("Accept", "application/json")
+        .get()
+        .build()
+
+    val client = httpClient.newBuilder().readTimeout(15, TimeUnit.SECONDS).build()
+    val response = client.newCall(request).execute()
+    try {
+        if (!response.isSuccessful) return emptyList()
+        val body = response.body?.string() ?: return emptyList()
+        val json = gson.fromJson(body, com.google.gson.JsonObject::class.java)
+        val results = mutableListOf<SearchResult>()
+
+        json.get("AbstractURL")?.asString?.let { url ->
+            val text = json.get("AbstractText")?.asString ?: ""
+            if (url.isNotEmpty() && text.isNotEmpty()) {
+                results.add(SearchResult(
+                    title = json.get("Heading")?.asString ?: query,
+                    url = url,
+                    content = text
+                ))
+            }
+        }
+
+        json.getAsJsonArray("RelatedTopics")?.forEach { topic ->
+            if (results.size >= count) return@forEach
+            val obj = topic.asJsonObject
+            val firstUrl = obj.get("FirstURL")?.asString ?: ""
+            val text = obj.get("Text")?.asString ?: ""
+            if (firstUrl.isNotEmpty() && text.isNotEmpty()) {
+                results.add(SearchResult(
+                    title = text.split(" - ").firstOrNull()?.take(80) ?: "",
+                    url = firstUrl,
+                    content = text
+                ))
+            }
+        }
+        return results.take(count)
+    } finally {
+        response.close()
     }
 }
 

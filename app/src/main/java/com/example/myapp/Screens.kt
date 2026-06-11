@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
@@ -3196,22 +3198,78 @@ fun SearchSettingsDialog(
     onConfigChange: (SearchConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var editEngine by remember { mutableStateOf(config.engine) }
     var editInstanceUrl by remember { mutableStateOf(config.instanceUrl) }
+    var editApiKey by remember { mutableStateOf(config.apiKey) }
     var editResultCount by remember { mutableStateOf(config.resultCount.toString()) }
+    var expanded by remember { mutableStateOf(false) }
+
+    val currentEngine = try { SearchEngine.valueOf(editEngine.uppercase()) } catch (_: Exception) { SearchEngine.SEARXNG }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("搜索设置") },
         text = {
             Column {
-                OutlinedTextField(
-                    value = editInstanceUrl,
-                    onValueChange = { editInstanceUrl = it },
-                    label = { Text("SearXNG 实例地址") },
-                    placeholder = { Text("https://searx.be") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                // 搜索引擎选择
+                Text("搜索引擎", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(4.dp))
+                Box {
+                    OutlinedTextField(
+                        value = currentEngine.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        trailingIcon = {
+                            Icon(
+                                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.clickable { expanded = !expanded }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().clickable { expanded = true }
+                    )
+                    DropdownMenu(
+                        expanded = expanded,
+                        onDismissRequest = { expanded = false }
+                    ) {
+                        SearchEngine.values().forEach { engine ->
+                            DropdownMenuItem(
+                                text = { Text(engine.label) },
+                                onClick = {
+                                    editEngine = engine.name.lowercase()
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // SearXNG 实例地址（仅 SearXNG 显示）
+                if (currentEngine == SearchEngine.SEARXNG) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = editInstanceUrl,
+                        onValueChange = { editInstanceUrl = it },
+                        label = { Text("SearXNG 实例地址") },
+                        placeholder = { Text("https://searx.be") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                }
+
+                // API Key（需要密钥的引擎显示）
+                if (currentEngine.needsKey) {
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = editApiKey,
+                        onValueChange = { editApiKey = it },
+                        label = { Text("API Key") },
+                        placeholder = { Text("输入 API Key") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                }
+
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = editResultCount,
@@ -3220,8 +3278,17 @@ fun SearchSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+
                 Spacer(Modifier.height(12.dp))
-                Text("提示：需配置自建的 SearXNG 实例地址", fontSize = 12.sp,
+                val hint = when (currentEngine) {
+                    SearchEngine.SEARXNG -> "需配置自建的 SearXNG 实例地址"
+                    SearchEngine.BING -> "免费，无需 API Key"
+                    SearchEngine.SOGOU -> "免费，无需 API Key"
+                    SearchEngine.SO360 -> "免费，无需 API Key"
+                    SearchEngine.TAVILY -> "需在 tavily.com 获取 API Key"
+                    SearchEngine.DUCKDUCKGO -> "免费，但可能需要代理"
+                }
+                Text(hint, fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
             }
         },
@@ -3229,7 +3296,9 @@ fun SearchSettingsDialog(
             TextButton(onClick = {
                 val count = editResultCount.toIntOrNull() ?: 10
                 onConfigChange(config.copy(
+                    engine = editEngine,
                     instanceUrl = editInstanceUrl.trim(),
+                    apiKey = editApiKey.trim(),
                     resultCount = count.coerceIn(1, 50)
                 ))
                 onDismiss()
@@ -6188,7 +6257,7 @@ fun SettingsHubDialog(
                     SettingsEntryButton(Icons.Default.Settings, "全局会话设置", "新会话的默认参数：温度、Token、搜索等", onOpenGlobalSessionSettings)
                     SettingsEntryButton(Icons.Default.Face, "角色预设", "30个内置角色 + 自定义预设，定义 AI 行为风格", onOpenPresetManager)
                     SettingsEntryButton(Icons.Default.Bookmark, "记忆系统", "跨对话记忆，自动注入系统提示词", onOpenMemory)
-                    SettingsEntryButton(Icons.Default.Search, "联网搜索配置", "SearXNG 实例、搜索结果数量", onOpenSearchConfig)
+                    SettingsEntryButton(Icons.Default.Search, "联网搜索配置", "搜索引擎、结果数量", onOpenSearchConfig)
                     SettingsEntryButton(Icons.Default.Refresh, "网页抓取设置", "配置触发词，自动抓取网页内容辅助 AI 回答", onOpenWebFetch)
                     SettingsEntryButton(Icons.Default.Info, "使用教程", "功能说明与操作指南", onOpenHelp)
                     Divider(modifier = Modifier.padding(vertical = 4.dp))
