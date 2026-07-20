@@ -1,0 +1,112 @@
+package com.example.myapp
+
+import com.google.gson.annotations.SerializedName
+
+// ═══════════════════════ OpenAI 格式 ═══════════════════════
+
+data class ModelsResponse(val data: List<ModelInfo>?)
+data class ModelInfo(val id: String)
+data class StreamChunk(val choices: List<StreamChoice>?, val usage: Usage? = null)
+data class StreamChoice(
+    val delta: StreamDelta?,
+    val message: StreamDelta?,
+    @SerializedName("finish_reason")
+    val finishReason: String? = null
+)
+
+data class Usage(
+    @SerializedName("prompt_tokens")
+    val promptTokens: Int = 0,
+    @SerializedName("completion_tokens")
+    val completionTokens: Int = 0,
+    @SerializedName("total_tokens")
+    val totalTokens: Int = 0
+)
+
+data class StreamDelta(
+    val content: String?,
+    @SerializedName("reasoning_content")
+    val reasoningContent: String?,
+    val toolCalls: List<ToolCall>?
+)
+
+data class ToolCall(
+    val id: String = "",
+    val type: String = "function",
+    val function: ToolCallFunction?
+)
+
+data class ToolCallFunction(
+    val name: String = "",
+    val arguments: String = ""
+)
+
+data class ToolDefinition(
+    val type: String = "function",
+    val function: ToolFunctionDef
+)
+
+data class ToolFunctionDef(
+    val name: String,
+    val description: String,
+    val parameters: Map<String, Any>
+)
+
+data class AgentStreamResult(
+    val content: String = "",
+    val toolCalls: List<ToolCall> = emptyList(),
+    val error: String = "",
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val finishReason: String = ""
+)
+
+data class TestResult(val model: String, val success: Boolean, val message: String, val latencyMs: Long = 0L)
+
+// ═══════════════════════ 联网搜索 ═══════════════════════
+
+data class SearchConfig(
+    var enabled: Boolean = false,
+    var engine: String = "searxng",
+    var instanceUrl: String = "https://searx.be",
+    var apiKey: String = "",
+    var resultCount: Int = 10
+)
+
+enum class SearchEngine(val label: String, val needsKey: Boolean) {
+    SEARXNG("SearXNG (免费自建)", false),
+    BING("Bing (免费)", false),
+    SOGOU("搜狗 (免费)", false),
+    SO360("360搜索 (免费)", false),
+    TAVILY("Tavily (付费)", true),
+    DUCKDUCKGO("DuckDuckGo (免费)", false)
+}
+
+data class SearchResult(
+    val title: String,
+    val url: String,
+    val content: String
+)
+
+// ═══════════════════════ 网页抓取规则 ═══════════════════════
+
+data class WebFetchConfig(
+    val enabled: Boolean = false,
+    val rules: List<WebFetchRule> = emptyList()
+)
+
+data class WebFetchRule(
+    val trigger: String = "",
+    val urls: List<String> = emptyList()
+)
+
+data class AttachedFile(
+    val name: String,
+    val content: String,
+    val uri: String,
+    val type: String = "",
+    val isImage: Boolean = false,
+    val base64Data: String = "",
+    val fileSize: Long = 0L
+)

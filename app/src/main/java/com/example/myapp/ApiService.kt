@@ -10,7 +10,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
-private val gson = Gson()
 private val JSON = "application/json; charset=utf-8".toMediaType()
 
 private val httpClient = OkHttpClient.Builder()
@@ -69,36 +68,52 @@ suspend fun streamChat(
             }
         }
 
-        val body = JsonObject().apply {
+        // minimal=true 时仅发送广泛兼容的标准字段，用于对 stream_options / enable_thinking
+        // 等非标准字段敏感的服务商（如阶跃星辰 step-*、部分严格 OpenAI 端点）做回退重试。
+        fun buildBody(minimal: Boolean): JsonObject = JsonObject().apply {
             addProperty("model", model)
             add("messages", gson.toJsonTree(apiMessages))
             addProperty("stream", true)
             addProperty("temperature", temperature)
             if (topP < 1.0f) addProperty("top_p", String.format("%.2f", topP).toFloat())
             if (maxTokens > 0) addProperty("max_tokens", maxTokens)
-            if (thinkingMode != ThinkingMode.OFF) {
-                addProperty("enable_thinking", true)
+            if (!minimal) {
+                // 请求服务端在流式结束时返回 token 用量（OpenAI 兼容；部分服务商不支持，失败会自动去掉重试）
+                add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
+                if (thinkingMode != ThinkingMode.OFF) addProperty("enable_thinking", true)
             }
             if (tools != null && tools.isNotEmpty()) {
                 add("tools", gson.toJsonTree(tools))
             }
         }
 
-        val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
-            .header("Authorization", "Bearer $apiKey")
-            .header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(JSON))
-            .build()
+        fun execute(minimal: Boolean): okhttp3.Response {
+            val body = buildBody(minimal)
+            reqSummary = "POST $requestUrl\nModel: $model\nMessages: $msgCount\nBody: ${body}"
+            val request = Request.Builder()
+                .url(requestUrl)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON))
+                .build()
+            return httpClient.newCall(request).execute()
+        }
 
-        reqSummary = "POST $requestUrl\nModel: $model\nMessages: $msgCount\nBody: ${body.toString()}"
-        response = httpClient.newCall(request).execute()
+        var resp = execute(minimal = false)
+        // 兼容性回退：收到 400 时去掉 stream_options / enable_thinking 等非标准字段重试一次，保证流式可用。
+        if (!resp.isSuccessful && resp.code == 400) {
+            val firstErr = try { resp.body?.string() } catch (_: Exception) { "" }
+            try { resp.close() } catch (_: Exception) {}
+            prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "streamChat", request = reqSummary, response = "HTTP 400: $firstErr", error = "回退到最简参数重试"), it) }
+            resp = execute(minimal = true)
+        }
+        response = resp
 
-        if (!response.isSuccessful) {
-            val errorBody = response?.body?.string() ?: "Unknown error"
-            val errMsg = "HTTP ${response!!.code}"
-            prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "HTTP ${response!!.code}\n$errorBody", error = errMsg), it) }
-            onError("API 错误 (${response!!.code}): $errorBody")
+        if (!resp.isSuccessful) {
+            val errorBody = resp.body?.string() ?: "Unknown error"
+            val errMsg = "HTTP ${resp.code}"
+            prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "HTTP ${resp.code}\n$errorBody", error = errMsg), it) }
+            onError("API 错误 (${resp.code}): $errorBody")
             return@withContext AgentStreamResult(error = errMsg)
         }
 
@@ -113,6 +128,10 @@ suspend fun streamChat(
         var chunkCount = 0
         val collectedToolCalls = mutableListOf<ToolCall>()
         val contentBuf = StringBuilder()
+        var usagePrompt = 0
+        var usageCompletion = 0
+        var usageTotal = 0
+        var finishReason = ""
 
         while (true) {
             val line = reader!!.readLine() ?: break
@@ -127,6 +146,14 @@ suspend fun streamChat(
 
                 try {
                     val chunk = gson.fromJson(data, StreamChunk::class.java)
+                    chunk.usage?.let {
+                        usagePrompt = it.promptTokens
+                        usageCompletion = it.completionTokens
+                        usageTotal = it.totalTokens
+                    }
+                    chunk.choices?.firstOrNull()?.finishReason?.let {
+                        if (it.isNotEmpty()) finishReason = it
+                    }
                     val delta = chunk.choices?.firstOrNull()?.delta
                     val content = delta?.content ?: ""
                     val reasoning = delta?.reasoningContent ?: ""
@@ -175,7 +202,13 @@ suspend fun streamChat(
             onToolCalls?.let { withContext(Dispatchers.Main) { it(validToolCalls) } }
             return@withContext AgentStreamResult(toolCalls = validToolCalls)
         }
-        return@withContext AgentStreamResult(content = contentBuf.toString())
+        return@withContext AgentStreamResult(
+            content = contentBuf.toString(),
+            promptTokens = usagePrompt,
+            completionTokens = usageCompletion,
+            totalTokens = usageTotal,
+            finishReason = finishReason
+        )
     } catch (_: kotlinx.coroutines.CancellationException) {
         throw kotlinx.coroutines.CancellationException()
     } catch (e: Exception) {
@@ -415,6 +448,7 @@ suspend fun testModel(
     apiKey: String,
     model: String
 ): TestResult = withContext(Dispatchers.IO) {
+    val startTime = System.currentTimeMillis()
     try {
         val testClient = httpClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -436,21 +470,22 @@ suspend fun testModel(
             .build()
 
         val response = testClient.newCall(request).execute()
+        val elapsed = System.currentTimeMillis() - startTime
         try {
             if (response.isSuccessful) {
-                TestResult(model, true, "可用")
+                TestResult(model, true, "可用", elapsed)
             } else {
                 val error = response.body?.string() ?: ""
                 val msg = if (error.length > 80) error.take(80) + "..." else error
-                TestResult(model, false, "错误 ${response.code}: $msg")
+                TestResult(model, false, "错误 ${response.code}: $msg", elapsed)
             }
         } finally {
             response.close()
         }
     } catch (e: java.net.SocketTimeoutException) {
-        TestResult(model, false, "超时 (>10s)")
+        TestResult(model, false, "超时 (>10s)", System.currentTimeMillis() - startTime)
     } catch (e: Exception) {
-        TestResult(model, false, e.message ?: "连接失败")
+        TestResult(model, false, e.message ?: "连接失败", System.currentTimeMillis() - startTime)
     }
 }
 

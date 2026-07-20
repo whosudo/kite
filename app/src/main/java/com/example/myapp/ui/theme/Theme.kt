@@ -30,7 +30,7 @@ fun MyAppTheme(
     appConfig: AppConfig = AppConfig(),
     content: @Composable () -> Unit
 ) {
-    val darkTheme = appConfig.isDarkMode
+    val darkTheme = if (appConfig.followSystemTheme) isSystemInDarkTheme() else appConfig.isDarkMode
 
     val colorScheme = when {
         appConfig.useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -39,17 +39,21 @@ fun MyAppTheme(
         }
         else -> {
             val preset = themePresets.find { it.id == appConfig.themeId }
+            val isCustom = appConfig.themeId == "custom"
+            val cPrimary = appConfig.customPrimary
+            val cSecondary = appConfig.customSecondary
+            val cSurface = appConfig.customSurface
             // 浅色主题颜色
-            val lightPrimaryHex = preset?.lightPrimary ?: "#7C4DFF"
-            val lightSecondaryHex = preset?.lightSecondary ?: ""
+            val lightPrimaryHex = if (isCustom && cPrimary.isNotEmpty()) cPrimary else preset?.lightPrimary ?: "#7C4DFF"
+            val lightSecondaryHex = if (isCustom && cSecondary.isNotEmpty()) cSecondary else preset?.lightSecondary ?: ""
             val lightTertiaryHex = preset?.lightTertiary ?: ""
-            val lightSurfaceHex = preset?.lightSurface ?: "#FFFFFF"
+            val lightSurfaceHex = if (isCustom && cSurface.isNotEmpty()) cSurface else preset?.lightSurface ?: "#FFFFFF"
 
             // 深色主题颜色
-            val darkPrimaryHex = preset?.darkPrimary ?: "#B388FF"
-            val darkSecondaryHex = preset?.darkSecondary ?: ""
+            val darkPrimaryHex = if (isCustom && cPrimary.isNotEmpty()) cPrimary else preset?.darkPrimary ?: "#B388FF"
+            val darkSecondaryHex = if (isCustom && cSecondary.isNotEmpty()) cSecondary else preset?.darkSecondary ?: ""
             val darkTertiaryHex = preset?.darkTertiary ?: ""
-            val darkSurfaceHex = preset?.darkSurface ?: "#1E1E2E"
+            val darkSurfaceHex = if (isCustom && cSurface.isNotEmpty()) cSurface else preset?.darkSurface ?: "#1E1E2E"
 
             val lightPrimary = parseColorOrNull(lightPrimaryHex) ?: Color(0xFF7C4DFF)
             val lightSecondary = parseColorOrNull(lightSecondaryHex) ?: lightPrimary.copy(alpha = 0.6f)

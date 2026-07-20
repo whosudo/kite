@@ -14,3 +14,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# 构建日志 / 临时文件
+*.log
+/.git_commit_msg.txt

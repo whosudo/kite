@@ -1,9 +1,5 @@
 package com.example.myapp
 
-import org.apache.poi.hslf.usermodel.HSLFSlideShow
-import org.apache.poi.hslf.usermodel.HSLFTextShape
-import org.apache.poi.hssf.usermodel.HSSFWorkbook
-import org.apache.poi.hwpf.HWPFDocument
 import org.apache.poi.xslf.usermodel.XMLSlideShow
 import org.apache.poi.xslf.usermodel.XSLFTextShape
 import org.apache.poi.xssf.usermodel.XSSFWorkbook
@@ -12,18 +8,16 @@ import java.io.ByteArrayInputStream
 
 object DocumentParser {
 
-    val supportedExtensions = setOf("docx", "doc", "xlsx", "xls", "pptx", "ppt")
+    val supportedExtensions = setOf("docx", "xlsx", "pptx")
 
     fun parseDocument(fileName: String, bytes: ByteArray): String {
         val ext = fileName.substringAfterLast('.', "").lowercase()
         return try {
             when (ext) {
                 "docx" -> parseDocx(bytes)
-                "doc" -> parseDoc(bytes)
                 "xlsx" -> parseXlsx(bytes)
-                "xls" -> parseXls(bytes)
                 "pptx" -> parsePptx(bytes)
-                "ppt" -> parsePpt(bytes)
+                "doc", "xls", "ppt" -> "暂不支持旧版 Office 格式 .$ext，请在 Office 中另存为 .${ext}x（如 .docx/.xlsx/.pptx）后重试"
                 else -> "不支持的文件格式: .$ext"
             }
         } catch (e: Exception) {
@@ -69,21 +63,8 @@ object DocumentParser {
         }
     }
 
-    private fun parseDoc(bytes: ByteArray): String {
-        return HWPFDocument(ByteArrayInputStream(bytes)).use { doc ->
-            val raw = doc.text?.toString() ?: ""
-            raw.replace(Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]"), "").trim()
-        }
-    }
-
     private fun parseXlsx(bytes: ByteArray): String {
         return XSSFWorkbook(ByteArrayInputStream(bytes)).use { workbook ->
-            parseWorkbook(workbook.numberOfSheets) { workbook.getSheetAt(it) }
-        }
-    }
-
-    private fun parseXls(bytes: ByteArray): String {
-        return HSSFWorkbook(ByteArrayInputStream(bytes)).use { workbook ->
             parseWorkbook(workbook.numberOfSheets) { workbook.getSheetAt(it) }
         }
     }
@@ -131,26 +112,6 @@ object DocumentParser {
                 sb.appendLine()
                 for (shape in slide.shapes) {
                     if (shape is XSLFTextShape) {
-                        val text = shape.text?.trim()
-                        if (!text.isNullOrEmpty()) {
-                            sb.appendLine(text)
-                        }
-                    }
-                }
-                sb.appendLine()
-            }
-            sb.toString().trim()
-        }
-    }
-
-    private fun parsePpt(bytes: ByteArray): String {
-        return HSLFSlideShow(ByteArrayInputStream(bytes)).use { slideShow ->
-            val sb = StringBuilder()
-            for ((idx, slide) in slideShow.slides.withIndex()) {
-                sb.appendLine("## 第${idx + 1}页")
-                sb.appendLine()
-                for (shape in slide.shapes) {
-                    if (shape is HSLFTextShape) {
                         val text = shape.text?.trim()
                         if (!text.isNullOrEmpty()) {
                             sb.appendLine(text)

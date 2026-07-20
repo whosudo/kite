@@ -1,6 +1,7 @@
 package com.example.myapp
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,7 +11,7 @@ import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 
-private val gson = Gson()
+internal val gson = Gson()
 
 enum class ThinkingMode(val label: String) {
     OFF("关闭"), LOW("低"), MEDIUM("中"), HIGH("高")
@@ -27,18 +28,43 @@ data class ApiProvider(
 
 // ═══════════════════════ 聊天消息 ═══════════════════════
 
+@Immutable
 data class ChatMessage(
     val role: String,
-    var content: String,
-    var reasoningContent: String = "",
+    val content: String,
+    val reasoningContent: String = "",
     val id: String = java.util.UUID.randomUUID().toString(),
     val timestamp: Long = System.currentTimeMillis(),
     val attachments: List<MessageAttachment> = emptyList(),
     val alternativeContents: List<String> = emptyList(),
     val alternativeReasonings: List<String> = emptyList(),
-    val currentAltIndex: Int = 0
+    val currentAltIndex: Int = 0,
+    // token 用量（优先服务端真实值，无则估算）
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    // token 用量是否为估算值（服务端未返回 usage）
+    val tokensEstimated: Boolean = false,
+    // 停止原因 finish_reason（stop/length/tool_calls/content_filter 等）
+    val finishReason: String = ""
 )
 
+/**
+ * 粗略 token 估算（服务端未返回 usage 时的兜底）。
+ * 中文约 1 字 = 1.5 token，英文/符号约 4 字符 = 1 token，分开估算提高中文准确度。
+ */
+fun estimateTokens(text: String): Int {
+    if (text.isEmpty()) return 0
+    var cjk = 0
+    var other = 0
+    for (ch in text) {
+        if (ch.code in 0x4E00..0x9FFF || ch.code in 0x3040..0x30FF || ch.code in 0xAC00..0xD7A3) cjk++
+        else other++
+    }
+    return Math.ceil(cjk * 1.5 + other / 4.0).toInt()
+}
+
+@Immutable
 data class MessageAttachment(
     val name: String,
     val type: String = "",
@@ -1471,383 +1497,5 @@ fun importCharaCard(bytes: ByteArray, fileName: String): PresetTemplate? {
         // JSON 文件
         val json = String(bytes, Charsets.UTF_8)
         parseCharaCardV2(json)
-    }
-}
-
-// ═══════════════════════ 主题系统 ═══════════════════════
-
-data class ThemePreset(
-    val id: String,
-    val name: String,
-    val lightPrimary: String,
-    val darkPrimary: String,
-    val isDark: Boolean = false,
-    val lightSecondary: String = "",
-    val darkSecondary: String = "",
-    val lightTertiary: String = "",
-    val darkTertiary: String = "",
-    val lightSurface: String = "",
-    val darkSurface: String = ""
-)
-
-data class AppConfig(
-    val themeId: String = "purple",
-    val isDarkMode: Boolean = false,
-    val useDynamicColor: Boolean = true,
-    val showAvatars: Boolean = true,
-    val userAvatarPath: String = "",
-    val aiAvatarPath: String = "",
-    val chatBackgroundPath: String = "",
-    // 外观自定义
-    val messageFontSize: Float = 15f,
-    val codeFontSize: Float = 13f,
-    val tableFontSize: Float = 12f,
-    val statusBarColor: String = "",
-    val aiBubbleColor: String = "",
-    val userBubbleColor: String = "",
-    val codeBlockPreset: String = "dark",
-    val codeBlockBgColor: String = "#1A1A2E",
-    val codeBlockTextColor: String = "#E0E0E0",
-    val codeBlockHeaderColor: String = "#16213E",
-    val tableHeaderColor: String = "",
-    val tableFullscreenBgColor: String = "",
-    val fontScale: Float = 1.0f,
-    // 记忆系统
-    val memoryEnabled: Boolean = false,
-    val globalMemory: String = "",
-    // AI 功能
-    val autoTitle: Boolean = true
-)
-
-// 6 种精心设计的主题，每种都有鲜明的视觉辨识度和良好的对比度
-val themePresets = listOf(
-    // 1. 经典紫 — 优雅、知性（默认主题）
-    ThemePreset("purple", "经典紫", "#7C4DFF", "#B388FF", false, "#E8EAF6", "#4A148C", "#F3E5F5", "#F3E5F5", "#FFFFFF", "#1E1E2E"),
-    // 2. 深海蓝 — 专业、冷静
-    ThemePreset("ocean", "深海蓝", "#1565C0", "#64B5F6", false, "#E3F2FD", "#0D47A1", "#BBDEFB", "#BBDEFB", "#FAFCFF", "#0A1929"),
-    // 3. 翡翠绿 — 清新、自然
-    ThemePreset("emerald", "翡翠绿", "#00897B", "#80CBC4", false, "#E0F2F1", "#004D40", "#B2DFDB", "#B2DFDB", "#F5FDFB", "#0D281F"),
-    // 4. 琥珀橙 — 温暖、活力
-    ThemePreset("amber", "琥珀橙", "#FF8F00", "#FFB74D", false, "#FFF3E0", "#E65100", "#FFE0B2", "#FFE0B2", "#FFFDF8", "#1A1208"),
-    // 5. 暮光紫黑 — 时尚、沉浸感
-    ThemePreset("twilight", "暮光紫黑", "#AB47BC", "#CE93D8", true, "#2D1B4E", "#1A0A2E", "#9C27B0", "#9C27B0", "#140B22", "#0A0515"),
-    // 6. 炭黑金 — 高端、质感
-    ThemePreset("charcoal", "炭黑金", "#D4A017", "#FFD54F", true, "#2C2417", "#1A150A", "#FFB300", "#FFB300", "#16130D", "#0A0806")
-)
-
-data class CodeBlockThemeColors(
-    val bg: String,
-    val header: String,
-    val text: String
-)
-
-val codeBlockPresets = mapOf(
-    "dark" to CodeBlockThemeColors("#1A1A2E", "#16213E", "#E0E0E0"),
-    "monokai" to CodeBlockThemeColors("#272822", "#1E1F1C", "#F8F8F2"),
-    "light" to CodeBlockThemeColors("#F5F5F5", "#E8E8E8", "#333333")
-)
-
-// ═══════════════════════ OpenAI 格式 ═══════════════════════
-
-data class ModelsResponse(val data: List<ModelInfo>?)
-data class ModelInfo(val id: String)
-data class StreamChunk(val choices: List<StreamChoice>?)
-data class StreamChoice(val delta: StreamDelta?, val message: StreamDelta?)
-
-data class StreamDelta(
-    val content: String?,
-    @SerializedName("reasoning_content")
-    val reasoningContent: String?,
-    val toolCalls: List<ToolCall>?
-)
-
-data class ToolCall(
-    val id: String = "",
-    val type: String = "function",
-    val function: ToolCallFunction?
-)
-
-data class ToolCallFunction(
-    val name: String = "",
-    val arguments: String = ""
-)
-
-data class ToolDefinition(
-    val type: String = "function",
-    val function: ToolFunctionDef
-)
-
-data class ToolFunctionDef(
-    val name: String,
-    val description: String,
-    val parameters: Map<String, Any>
-)
-
-data class AgentStreamResult(
-    val content: String = "",
-    val toolCalls: List<ToolCall> = emptyList(),
-    val error: String = ""
-)
-
-data class TestResult(val model: String, val success: Boolean, val message: String)
-
-// ═══════════════════════ 联网搜索 ═══════════════════════
-
-data class SearchConfig(
-    var enabled: Boolean = false,
-    var engine: String = "searxng",
-    var instanceUrl: String = "https://searx.be",
-    var apiKey: String = "",
-    var resultCount: Int = 10
-)
-
-enum class SearchEngine(val label: String, val needsKey: Boolean) {
-    SEARXNG("SearXNG (免费自建)", false),
-    BING("Bing (免费)", false),
-    SOGOU("搜狗 (免费)", false),
-    SO360("360搜索 (免费)", false),
-    TAVILY("Tavily (付费)", true),
-    DUCKDUCKGO("DuckDuckGo (免费)", false)
-}
-
-data class SearchResult(
-    val title: String,
-    val url: String,
-    val content: String
-)
-
-// ═══════════════════════ 网页抓取规则 ═══════════════════════
-
-data class WebFetchConfig(
-    val enabled: Boolean = false,
-    val rules: List<WebFetchRule> = emptyList()
-)
-
-data class WebFetchRule(
-    val trigger: String = "",
-    val urls: List<String> = emptyList()
-)
-
-data class AttachedFile(
-    val name: String,
-    val content: String,
-    val uri: String,
-    val type: String = "",
-    val isImage: Boolean = false,
-    val base64Data: String = "",
-    val fileSize: Long = 0L
-)
-
-// ═══════════════════════ 持久化 ═══════════════════════
-
-fun loadAppConfig(prefs: SharedPreferences): AppConfig {
-    val json = prefs.getString("app_config", null) ?: return AppConfig()
-    return try { gson.fromJson(json, AppConfig::class.java) } catch (_: Exception) { AppConfig() }
-}
-
-fun saveAppConfig(prefs: SharedPreferences, config: AppConfig) {
-    prefs.edit().putString("app_config", gson.toJson(config)).apply()
-}
-
-fun loadSearchConfig(prefs: SharedPreferences): SearchConfig {
-    val json = prefs.getString("search_config", null)
-    if (json != null) {
-        try { return gson.fromJson(json, SearchConfig::class.java) } catch (_: Exception) {}
-    }
-    return SearchConfig()
-}
-
-fun saveSearchConfig(prefs: SharedPreferences, config: SearchConfig) {
-    prefs.edit().putString("search_config", gson.toJson(config)).apply()
-}
-
-// ═══════════════════════ 网页抓取规则持久化 ═══════════════════════
-
-fun loadWebFetchConfig(prefs: SharedPreferences): WebFetchConfig {
-    val json = prefs.getString("web_fetch_config", null)
-    if (json != null) {
-        try { return gson.fromJson(json, WebFetchConfig::class.java) } catch (_: Exception) {}
-    }
-    return WebFetchConfig()
-}
-
-fun saveWebFetchConfig(prefs: SharedPreferences, config: WebFetchConfig) {
-    prefs.edit().putString("web_fetch_config", gson.toJson(config)).apply()
-}
-
-fun loadProviders(prefs: SharedPreferences): MutableList<ApiProvider> {
-    val json = prefs.getString("providers", null) ?: return defaultProviders()
-    return try {
-        val type = object : TypeToken<List<ApiProvider>>() {}.type
-        gson.fromJson(json, type) ?: defaultProviders()
-    } catch (_: Exception) {
-        defaultProviders()
-    }
-}
-
-fun saveProviders(prefs: SharedPreferences, providers: List<ApiProvider>) =
-    prefs.edit().putString("providers", gson.toJson(providers)).apply()
-
-fun loadSelectedProviderIndex(prefs: SharedPreferences) = prefs.getInt("selected_provider", 0)
-fun saveSelectedProviderIndex(prefs: SharedPreferences, index: Int) = prefs.edit().putInt("selected_provider", index).apply()
-fun loadSelectedModelIndex(prefs: SharedPreferences) = prefs.getInt("selected_model", 0)
-fun saveSelectedModelIndex(prefs: SharedPreferences, index: Int) = prefs.edit().putInt("selected_model", index).apply()
-
-fun loadSessions(prefs: SharedPreferences): MutableList<ChatSession> {
-    val json = prefs.getString("sessions", null)
-    if (json != null) {
-        try {
-            val type = object : TypeToken<List<ChatSessionDto>>() {}.type
-            val dtos: List<ChatSessionDto> = gson.fromJson(json, type)
-            return dtos.map { it.toSession() }.toMutableList()
-        } catch (_: Exception) {}
-    }
-    val oldMessages = prefs.getString("messages", null)
-    if (oldMessages != null) {
-        try {
-            val type = object : TypeToken<List<ChatMessage>>() {}.type
-            val msgs: List<ChatMessage> = gson.fromJson(oldMessages, type)
-            prefs.edit().remove("messages").apply()
-            return mutableListOf(ChatSession(id = "migrated", title = "对话 1", messages = msgs))
-        } catch (_: Exception) {}
-    }
-    return mutableListOf(ChatSession(id = generateId(), title = "新对话"))
-}
-
-fun saveSessions(prefs: SharedPreferences, sessions: List<ChatSession>) {
-    val dtos = sessions.map { it.toDto() }
-    prefs.edit().putString("sessions", gson.toJson(dtos)).apply()
-}
-
-fun loadActiveSessionId(prefs: SharedPreferences): String? = prefs.getString("active_session", null)
-fun saveActiveSessionId(prefs: SharedPreferences, id: String) = prefs.edit().putString("active_session", id).apply()
-
-private fun defaultProviders() = mutableListOf(
-    ApiProvider(name = "DeepSeek", baseUrl = "https://api.deepseek.com", apiKey = "", models = listOf("deepseek-chat", "deepseek-reasoner"))
-)
-
-fun generateId(): String = System.currentTimeMillis().toString(36) + (0..999999).random().toString(36) + (0..999999).random().toString(36)
-
-fun resolveCodeBlockColors(config: AppConfig): CodeBlockThemeColors {
-    val preset = codeBlockPresets[config.codeBlockPreset]
-    return if (preset != null && config.codeBlockPreset != "custom") {
-        preset
-    } else {
-        CodeBlockThemeColors(config.codeBlockBgColor, config.codeBlockHeaderColor, config.codeBlockTextColor)
-    }
-}
-
-// ═══════════════════════ 导出/导入 ═══════════════════════
-
-/** 将所有 SharedPreferences 数据导出为 JSON 字符串 */
-fun exportAllToJson(prefs: SharedPreferences): String {
-    val all = prefs.all
-    val data = mutableMapOf<String, Any?>()
-    // 只导出已知的 key，排除旧版迁移 key
-    val exportKeys = listOf(
-        "app_config", "providers", "sessions", "role_presets",
-        "search_config", "web_fetch_config",
-        "selected_provider", "selected_model",
-        "active_session", "auto_scroll"
-    )
-    for (key in exportKeys) {
-        if (all.containsKey(key)) {
-            data[key] = all[key]
-        }
-    }
-    val exportObj = mapOf(
-        "version" to 1,
-        "exportedAt" to java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.getDefault())
-            .format(java.util.Date()),
-        "data" to data
-    )
-    return gson.toJson(exportObj)
-}
-
-/** 从 JSON 字符串恢复所有 SharedPreferences 数据 */
-fun importAllFromJson(prefs: SharedPreferences, json: String): Boolean {
-    return try {
-        val type = object : TypeToken<Map<String, Any?>>() {}.type
-        val root: Map<String, Any?> = gson.fromJson(json, type)
-        val version = (root["version"] as? Double)?.toInt() ?: 0
-        if (version < 1) return false
-        val data = root["data"] as? Map<*, *> ?: return false
-        // 先构建写入列表，验证无误后再 clear + 写入
-        val entries = mutableListOf<Pair<String, Any>>()
-        for ((key, value) in data) {
-            val k = key as? String ?: continue
-            when (value) {
-                is String -> entries.add(k to value)
-                is Double -> entries.add(k to value.toInt())
-                is Boolean -> entries.add(k to value)
-                is Int -> entries.add(k to value)
-            }
-        }
-        if (entries.isEmpty()) return false
-        val editor = prefs.edit()
-        editor.clear()
-        for ((k, v) in entries) {
-            when (v) {
-                is String -> editor.putString(k, v)
-                is Int -> editor.putInt(k, v)
-                is Boolean -> editor.putBoolean(k, v)
-            }
-        }
-        editor.apply()
-        true
-    } catch (_: Exception) {
-        false
-    }
-}
-
-// ═══════════════════════ 日志系统 ═══════════════════════
-
-data class LogEntry(
-    val timestamp: Long = System.currentTimeMillis(),
-    val level: String = "INFO",       // INFO, WARN, ERROR
-    val tag: String = "",             // 标签，如 "streamChat", "fetchModels"
-    val request: String = "",         // 请求摘要
-    val response: String = "",        // 响应摘要
-    val error: String = ""            // 错误信息
-)
-
-/** 全局日志存储（单例，线程安全） */
-object LogStore {
-    private const val MAX_LOGS = 500
-    private const val PREFS_KEY = "app_logs"
-    private val _logs = java.util.concurrent.CopyOnWriteArrayList<LogEntry>()
-    val logs: List<LogEntry> get() = _logs.toList()
-
-    fun init(prefs: SharedPreferences) {
-        val json = prefs.getString(PREFS_KEY, null)
-        if (json != null) {
-            try {
-                val type = object : TypeToken<List<LogEntry>>() {}.type
-                val loaded: List<LogEntry> = gson.fromJson(json, type)
-                synchronized(_logs) {
-                    _logs.clear()
-                    _logs.addAll(loaded.takeLast(MAX_LOGS))
-                }
-            } catch (_: Exception) {}
-        }
-    }
-
-    fun add(entry: LogEntry, prefs: SharedPreferences) {
-        synchronized(_logs) {
-            _logs.add(entry)
-            while (_logs.size > MAX_LOGS) {
-                _logs.removeAt(0)
-            }
-        }
-        persist(prefs)
-    }
-
-    fun clear(prefs: SharedPreferences) {
-        _logs.clear()
-        persist(prefs)
-    }
-
-    private fun persist(prefs: SharedPreferences) {
-        prefs.edit().putString(PREFS_KEY, gson.toJson(_logs)).apply()
     }
 }
