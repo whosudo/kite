@@ -1,5 +1,13 @@
 package com.example.myapp
 
+import com.example.myapp.agent.AgentEngine
+import com.example.myapp.agent.AgentEvent
+import com.example.myapp.agent.AgentStepData
+import com.example.myapp.agent.ApprovalPolicy
+import com.example.myapp.agent.RiskLevel
+import com.example.myapp.agent.Tool
+import com.example.myapp.agent.ToolContext
+import com.example.myapp.agent.ToolRegistry
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Build
@@ -224,6 +232,15 @@ private fun fileTypeEmoji(ext: String): String = when (ext.lowercase()) {
     else -> "📎"
 }
 
+/** 待用户确认的工具调用（审批门）。 */
+data class PendingConfirmation(
+    val toolName: String,
+    val toolDesc: String,
+    val argsPretty: String,
+    val risk: RiskLevel,
+    val deferred: kotlinx.coroutines.CompletableDeferred<Boolean>
+)
+
 // ═══════════════════════════════════════════════════
 //  聊天主界面
 // ═══════════════════════════════════════════════════
@@ -271,6 +288,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     var showFullscreenInput by remember { mutableStateOf(false) }
     var showProviderTemplatePicker by remember { mutableStateOf(false) }
     var viewingUrl by remember { mutableStateOf<String?>(null) }
+    var pendingConfirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
     var pendingRenameSessionId by remember { mutableStateOf<String?>(null) }
     var batchDeleteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isBatchMode by remember { mutableStateOf(false) }
@@ -741,71 +759,122 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     }
                 }
 
-                val filteredMessages = chatMessages.filter { it.role != "status" }.dropLast(1)
+                val filteredMessages = chatMessages.filter { it.role != "status" && it.role != "agent_step" }.dropLast(1)
                 val limitedMessages = if (contextLimit > 0) filteredMessages.takeLast(contextLimit) else filteredMessages
                 val messagesToSend = limitedMessages +
                     chatMessages.last().copy(content = userMessageContent)
 
-                // Agent 搜索：当手动联网搜索关闭且 Agent 搜索开启时生效
-                val useAgentSearch = ss.agentSearchEnabled && !currentSearchConfig.enabled
+                // Agent 引擎：手动联网搜索关闭且会话启用 Agent 模式时，走原生 function-calling 多轮循环
+                val useAgent = ss.agentModeEnabled && !currentSearchConfig.enabled
 
-                if (useAgentSearch) {
-                    LogStore.add(LogEntry(level = "INFO", tag = "sendMessage", request = "使用 Agent 搜索模式"), prefs)
-                    try {
-                    agentChat(
-                        baseUrl = prov.baseUrl,
-                        apiKey = prov.apiKey,
-                        model = model,
-                        messages = messagesToSend,
-                        systemPrompt = systemPrompt,
-                        temperature = temperature,
-                        topP = topP,
-                        maxTokens = maxTokens,
-                        maxRounds = ss.agentSearchMaxRounds,
-                        searchConfig = currentSearchConfig,
-                        onChunk = { content, reasoning ->
-                            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
-                                val s = sessions.find { it.id == sessionId } ?: return@launch
-                                val last = s.messages.lastOrNull()
-                                if (last != null && last.role == "assistant") {
-                                    val idx = s.messages.lastIndex
-                                    s.messages[idx] = last.copy(
-                                        content = last.content + content,
-                                        reasoningContent = last.reasoningContent + reasoning
+                if (useAgent) {
+                    LogStore.add(LogEntry(level = "INFO", tag = "sendMessage", request = "使用 Agent 引擎 (appControl=${ss.agentAppControlEnabled}, policy=${ss.agentApprovalPolicy})"), prefs)
+                    val stepMsgIds = HashMap<String, String>()
+                    val onEvent: suspend (AgentEvent) -> Unit = { ev ->
+                        when (ev) {
+                            is AgentEvent.Delta -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                val s = sessions.find { it.id == sessionId }
+                                val last = s?.messages?.lastOrNull()
+                                if (s != null && last != null && last.role == "assistant") {
+                                    s.messages[s.messages.lastIndex] = last.copy(
+                                        content = last.content + ev.content,
+                                        reasoningContent = last.reasoningContent + ev.reasoning
                                     )
+                                    if (ev.reasoning.isNotEmpty() && thinkingStartTime == 0L) thinkingStartTime = System.currentTimeMillis()
+                                    vm.saveAllDebounced()
                                 }
                             }
-                        },
-                        onSearchStatus = { status ->
-                            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                            is AgentEvent.ToolStarted -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                val s = sessions.find { it.id == sessionId } ?: return@withContext
+                                val step = AgentStepData(tool = ev.tool, args = ev.argsPretty, status = "running", risk = ev.risk.name)
+                                val stepMsg = ChatMessage(role = "agent_step", content = gson.toJson(step))
+                                stepMsgIds[ev.callId] = stepMsg.id
+                                s.messages.add(s.messages.lastIndex.coerceAtLeast(0), stepMsg)
+                            }
+                            is AgentEvent.ToolFinished -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                val s = sessions.find { it.id == sessionId } ?: return@withContext
+                                val mid = stepMsgIds[ev.callId] ?: return@withContext
+                                val idx = s.messages.indexOfFirst { it.id == mid }
+                                if (idx >= 0) {
+                                    val old = try { gson.fromJson(s.messages[idx].content, AgentStepData::class.java) } catch (_: Exception) { null }
+                                    val merged = (old ?: AgentStepData(ev.tool, "", "done")).copy(
+                                        status = if (ev.success) "done" else "error",
+                                        summary = ev.summary
+                                    )
+                                    s.messages[idx] = s.messages[idx].copy(content = gson.toJson(merged))
+                                }
+                            }
+                            is AgentEvent.Failed -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                                 val s = sessions.find { it.id == sessionId }
-                                if (s != null) {
-                                    s.messages.add(s.messages.lastIndex,
-                                        ChatMessage(role = "status", content = status))
+                                val last = s?.messages?.lastOrNull()
+                                if (s != null && last != null && last.role == "assistant" && last.content.isEmpty()) {
+                                    s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ ${ev.message}")
                                 }
                             }
-                        },
-                        onError = { error ->
-                            scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+                            is AgentEvent.RoundStarted -> if (ev.round > 1) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                // 新一轮开始意味着上一轮以工具调用结束，其正文只是「前言」。
+                                // 清空已累积正文，保证最终气泡只保留最后一轮（无工具调用）的干净 Markdown 回答。
                                 val s = sessions.find { it.id == sessionId }
-                                if (s != null) {
-                                    val last = s.messages.lastOrNull()
-                                    if (last != null && last.role == "assistant" && last.content.isEmpty()) {
-                                        s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ $error")
-                                    }
+                                val last = s?.messages?.lastOrNull()
+                                if (s != null && last != null && last.role == "assistant" && last.content.isNotEmpty()) {
+                                    s.messages[s.messages.lastIndex] = last.copy(content = "")
                                 }
                             }
-                        },
-                        prefs = prefs
-                    )
+                        }
+                    }
+                    val confirm: suspend (Tool, String) -> Boolean = { tool, argsPretty ->
+                        val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                            pendingConfirmation = PendingConfirmation(tool.name, tool.description, argsPretty, tool.risk, deferred)
+                        }
+                        try { deferred.await() } finally {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { pendingConfirmation = null }
+                        }
+                    }
+                    try {
+                        val toolCtx = ToolContext(
+                            prefs = prefs, vm = vm, sessionId = sessionId,
+                            searchConfig = currentSearchConfig,
+                            getAppConfig = { appConfig },
+                            applyAppConfig = { newCfg -> onAppConfigChange(newCfg); saveAppConfig(prefs, newCfg) }
+                        )
+                        val engine = AgentEngine(
+                            baseUrl = prov.baseUrl, apiKey = prov.apiKey, model = model,
+                            tools = ToolRegistry.buildTools(ss.agentAppControlEnabled),
+                            ctx = toolCtx,
+                            approvalPolicy = ApprovalPolicy.fromKey(ss.agentApprovalPolicy),
+                            maxRounds = ss.agentSearchMaxRounds,
+                            prefs = prefs
+                        )
+                        val engineResult = engine.run(
+                            systemPrompt = systemPrompt, history = messagesToSend,
+                            temperature = temperature, topP = topP, maxTokens = maxTokens,
+                            thinkingMode = thinkingMode,
+                            onEvent = onEvent, confirm = confirm
+                        )
+                        if (engineResult.error.isEmpty()) {
+                            val s = sessions.find { it.id == sessionId }
+                            val last = s?.messages?.lastOrNull()
+                            if (s != null && last != null && last.role == "assistant") {
+                                val hasReal = engineResult.totalTokens > 0 || engineResult.promptTokens > 0 || engineResult.completionTokens > 0
+                                val t = if (engineResult.totalTokens > 0) engineResult.totalTokens else engineResult.promptTokens + engineResult.completionTokens
+                                s.messages[s.messages.lastIndex] = last.copy(
+                                    promptTokens = engineResult.promptTokens,
+                                    completionTokens = engineResult.completionTokens,
+                                    totalTokens = t,
+                                    tokensEstimated = !hasReal,
+                                    finishReason = engineResult.finishReason
+                                )
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         LogStore.add(LogEntry(level = "ERROR", tag = "sendMessage", error = "Agent 崩溃: ${e.message}\n${e.stackTraceToString().take(500)}"), prefs)
                         val s = sessions.find { it.id == sessionId }
-                        if (s != null) {
-                            val last = s.messages.lastOrNull()
-                            if (last != null && last.role == "assistant" && last.content.isEmpty()) {
-                                s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ Agent 错误: ${e.message}")
-                            }
+                        val last = s?.messages?.lastOrNull()
+                        if (s != null && last != null && last.role == "assistant" && last.content.isEmpty()) {
+                            s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ Agent 错误: ${e.message}")
                         }
                     }
                 } else {
@@ -1392,6 +1461,56 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         )
     }
 
+    // Agent 危险操作确认门
+    pendingConfirmation?.let { pc ->
+        val riskLabel = when (pc.risk) {
+            RiskLevel.DESTRUCTIVE -> "高危操作"
+            RiskLevel.WRITE -> "写入操作"
+            else -> "操作确认"
+        }
+        AlertDialog(
+            onDismissRequest = { pc.deferred.complete(false) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Info, null,
+                        tint = if (pc.risk == RiskLevel.DESTRUCTIVE) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Agent 请求：$riskLabel", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            text = {
+                Column {
+                    Text("工具：${pc.toolName}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    if (pc.toolDesc.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(pc.toolDesc, fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    }
+                    if (pc.argsPretty.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Surface(shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(pc.argsPretty, fontSize = 12.sp,
+                                modifier = Modifier.padding(10.dp),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text("是否允许 AI 执行此操作？", fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                }
+            },
+            confirmButton = {
+                FilledTonalButton(onClick = { pc.deferred.complete(true) }) { Text("允许") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { pc.deferred.complete(false) }) { Text("拒绝") }
+            }
+        )
+    }
+
     // 记忆系统
     if (showMemorySettings) {
         MemorySettingsDialog(
@@ -1946,6 +2065,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         onViewUrl = { url -> viewingUrl = url }
                                     )
                                     "status" -> AgentSearchResultCard(msg.content)
+                                    "agent_step" -> AgentStepCard(msg.content)
                                     else -> MessageBubble(
                                         message = msg,
                                         thinkingMode = activeSession.thinkingMode,
@@ -3613,6 +3733,127 @@ fun AgentSearchResultCard(content: String) {
             }
         }
     }
+}
+
+// ═══════════════════════════════════════════════════
+//  Agent 工具步骤卡片（折叠）
+// ═══════════════════════════════════════════════════
+
+@Composable
+fun AgentStepCard(content: String) {
+    val step = remember(content) {
+        try { gson.fromJson(content, AgentStepData::class.java) } catch (_: Exception) { null }
+    } ?: return
+    var expanded by remember { mutableStateOf(false) }
+    val hasDetail = step.args.isNotBlank() || step.summary.isNotBlank()
+    val statusColor = when (step.status) {
+        "error" -> MaterialTheme.colorScheme.error
+        "done" -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 3.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (hasDetail) Modifier.clickable { expanded = !expanded } else Modifier),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (step.status == "running") {
+                        CircularProgressIndicator(modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Icon(
+                            when (step.status) {
+                                "error" -> Icons.Default.Close
+                                "done" -> Icons.Default.Check
+                                else -> agentToolIcon(step.tool)
+                            },
+                            null, modifier = Modifier.size(13.dp), tint = statusColor
+                        )
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Text(agentToolLabel(step.tool), fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (step.summary.isNotBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(step.summary, fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f))
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (hasDetail) {
+                    Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        null, modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
+                }
+            }
+            if (expanded && hasDetail) {
+                Spacer(Modifier.height(6.dp))
+                Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                Spacer(Modifier.height(6.dp))
+                if (step.args.isNotBlank()) {
+                    Text("参数：${step.args}", fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), lineHeight = 16.sp)
+                }
+                if (step.summary.isNotBlank()) {
+                    if (step.args.isNotBlank()) Spacer(Modifier.height(4.dp))
+                    Text(step.summary, fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), lineHeight = 16.sp)
+                }
+            }
+        }
+    }
+}
+
+private fun agentToolLabel(tool: String): String = when (tool) {
+    "web_search" -> "🔍 联网搜索"
+    "fetch_url" -> "🌐 读取网页"
+    "calculator" -> "🧮 计算"
+    "read_document" -> "📄 读取文档"
+    "list_presets" -> "预设 · 列出"
+    "create_preset" -> "预设 · 新建"
+    "update_preset" -> "预设 · 修改"
+    "delete_preset" -> "预设 · 删除"
+    "apply_preset" -> "预设 · 应用"
+    "list_themes" -> "主题 · 列出"
+    "set_theme" -> "主题 · 切换"
+    "set_dark_mode" -> "主题 · 深浅色"
+    "set_accent_color" -> "主题 · 强调色"
+    "list_providers_and_models" -> "模型 · 列出"
+    "test_model" -> "模型 · 测试"
+    "switch_model" -> "模型 · 切换"
+    "add_provider" -> "模型 · 添加供应商"
+    "set_session_params" -> "会话 · 参数"
+    else -> tool
+}
+
+private fun agentToolIcon(tool: String) = when {
+    tool.contains("search") -> Icons.Default.Search
+    tool.contains("preset") -> Icons.Default.Bookmark
+    tool.contains("theme") || tool.contains("color") || tool.contains("dark") -> Icons.Default.Palette
+    tool.contains("model") || tool.contains("provider") || tool.contains("fetch") || tool.contains("url") -> Icons.Default.Cloud
+    tool.contains("session") || tool.contains("param") -> Icons.Default.Tune
+    else -> Icons.Default.Info
 }
 
 // ═══════════════════════════════════════════════════
@@ -7629,6 +7870,9 @@ fun SessionSettingsDialog(
     var autoReplies by remember { mutableStateOf(settings.autoGenerateReplies) }
     var agentSearch by remember { mutableStateOf(settings.agentSearchEnabled) }
     var agentMaxRounds by remember { mutableStateOf(settings.agentSearchMaxRounds.toFloat()) }
+    var agentMode by remember { mutableStateOf(settings.agentModeEnabled) }
+    var appControl by remember { mutableStateOf(settings.agentAppControlEnabled) }
+    var approvalPolicy by remember { mutableStateOf(settings.agentApprovalPolicy) }
     var incTime by remember { mutableStateOf(settings.includeSystemTime) }
     var userAv by remember { mutableStateOf(settings.userAvatarPath) }
     var aiAv by remember { mutableStateOf(settings.aiAvatarPath) }
@@ -7670,6 +7914,9 @@ fun SessionSettingsDialog(
             autoGenerateReplies = autoReplies,
             agentSearchEnabled = agentSearch,
             agentSearchMaxRounds = agentMaxRounds.toInt(),
+            agentModeEnabled = agentMode,
+            agentAppControlEnabled = appControl,
+            agentApprovalPolicy = approvalPolicy,
             includeSystemTime = incTime,
             userAvatarPath = userAv,
             aiAvatarPath = aiAv,
@@ -7762,22 +8009,54 @@ fun SessionSettingsDialog(
                     // Agent 能力
                     Text("Agent 能力", fontSize = 14.sp, fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    // Agent 引擎（原生工具循环：搜索/读网页/计算/读文档 + 应用控制）
                     Row(verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("联网搜索工具", fontSize = 14.sp)
-                            Text("AI 自动判断是否需要搜索，支持多轮搜索", fontSize = 11.sp,
+                            Text("Agent 引擎", fontSize = 14.sp)
+                            Text("AI 自主调用工具：联网搜索、读网页、计算、读文档", fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
                         }
-                        Switch(checked = agentSearch, onCheckedChange = { agentSearch = it })
+                        Switch(checked = agentMode, onCheckedChange = { agentMode = it })
                     }
-                    if (agentSearch) {
-                        SettingSliderWithInput("最大搜索轮数",
+                    if (agentMode) {
+                        SettingSliderWithInput("最大工具轮数",
                             value = agentMaxRounds.toInt().toString(),
                             onValueChange = { agentMaxRounds = it.toFloatOrNull()?.coerceIn(1f, 20f) ?: agentMaxRounds },
                             sliderValue = agentMaxRounds,
                             onSliderChange = { agentMaxRounds = it },
                             valueRange = 1f..20f, steps = 18)
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("应用控制工具", fontSize = 14.sp)
+                                Text("允许 AI 增改预设、切换主题/模型、调整会话参数", fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                            }
+                            Switch(checked = appControl, onCheckedChange = { appControl = it })
+                        }
+                        Text("操作审批", fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()) {
+                            listOf("auto" to "全自动", "dangerous" to "危险确认", "all" to "全部确认").forEach { (key, label) ->
+                                val selected = approvalPolicy == key
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                    modifier = Modifier.weight(1f).clickable { approvalPolicy = key }
+                                ) {
+                                    Text(label, fontSize = 12.sp, textAlign = TextAlign.Center,
+                                        color = if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                                }
+                            }
+                        }
+                        Text("危险确认：写入/删除类操作需你确认；搜索/计算/切主题等可逆操作自动执行", fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
                     }
                     Divider()
                     Text("头像与背景", fontSize = 14.sp, fontWeight = FontWeight.Medium,

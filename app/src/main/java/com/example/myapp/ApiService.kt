@@ -47,7 +47,7 @@ suspend fun streamChat(
             apiMessages.add(mapOf("role" to "system", "content" to systemPrompt))
         }
         for (msg in messages) {
-            if (msg.role != "system" && msg.role != "search" && msg.role != "link") {
+            if (msg.role != "system" && msg.role != "search" && msg.role != "link" && msg.role != "status" && msg.role != "agent_step") {
                 val imageAttachments = msg.attachments.filter { it.isImage && it.base64Data.isNotEmpty() }
                 if (imageAttachments.isNotEmpty()) {
                     val parts = mutableListOf<Map<String, Any>>()
@@ -216,6 +216,226 @@ suspend fun streamChat(
         prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "", error = errMsg), it) }
         onError(errMsg)
         return@withContext AgentStreamResult(error = errMsg)
+    } finally {
+        try { reader?.close() } catch (_: Exception) {}
+        try { response?.close() } catch (_: Exception) {}
+    }
+}
+
+// ─── 底层流式补全（供 AgentEngine 复用；直接接受已构建的 apiMessages）─────
+//
+// 与 streamChat 的区别：调用方自行组装 messages（含 assistant.tool_calls / role=tool），
+// 支持多个工具调用的 index 增量拼接，返回原始结果交由引擎驱动多轮循环。
+
+/**
+ * 流式安全地从 content 文本流中剥离 <think>…</think> 段落，把其中文字归入 reasoning。
+ * 通过 holdback 机制处理可能被拆分到多个 chunk 的标签边界，保证不会把半个标签当正文吐出，
+ * 也不会让思考草稿（常含 ## 标题、`代码` 等）污染最终 Markdown。
+ */
+internal class ThinkSplitter {
+    private var inThink = false
+    private val buf = StringBuilder()
+
+    fun feed(chunk: String, onContent: (String) -> Unit, onReasoning: (String) -> Unit) {
+        if (chunk.isEmpty()) return
+        buf.append(chunk)
+        while (buf.isNotEmpty()) {
+            if (!inThink) {
+                val open = buf.indexOf(OPEN)
+                if (open >= 0) {
+                    if (open > 0) onContent(buf.substring(0, open))
+                    buf.delete(0, open + OPEN.length)
+                    inThink = true
+                } else {
+                    val keep = partialTail(buf, OPEN)
+                    if (buf.length > keep) { onContent(buf.substring(0, buf.length - keep)); buf.delete(0, buf.length - keep) }
+                    break
+                }
+            } else {
+                val close = buf.indexOf(CLOSE)
+                if (close >= 0) {
+                    if (close > 0) onReasoning(buf.substring(0, close))
+                    buf.delete(0, close + CLOSE.length)
+                    inThink = false
+                } else {
+                    val keep = partialTail(buf, CLOSE)
+                    if (buf.length > keep) { onReasoning(buf.substring(0, buf.length - keep)); buf.delete(0, buf.length - keep) }
+                    break
+                }
+            }
+        }
+    }
+
+    fun flush(onContent: (String) -> Unit, onReasoning: (String) -> Unit) {
+        if (buf.isEmpty()) return
+        if (inThink) onReasoning(buf.toString()) else onContent(buf.toString())
+        buf.setLength(0)
+    }
+
+    /** 若末尾是 tag 的某个前缀则返回需保留的长度，避免把跨 chunk 的标签拆开误判。 */
+    private fun partialTail(sb: StringBuilder, tag: String): Int {
+        val max = minOf(tag.length - 1, sb.length)
+        for (k in max downTo 1) {
+            var match = true
+            val start = sb.length - k
+            for (i in 0 until k) if (sb[start + i] != tag[i]) { match = false; break }
+            if (match) return k
+        }
+        return 0
+    }
+
+    companion object { private const val OPEN = "<think>"; private const val CLOSE = "</think>" }
+}
+
+suspend fun streamChatCompletion(
+    baseUrl: String,
+    apiKey: String,
+    model: String,
+    apiMessages: List<Map<String, Any>>,
+    tools: List<ToolDefinition>?,
+    temperature: Float,
+    topP: Float,
+    maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    onDelta: suspend (content: String, reasoning: String) -> Unit,
+    prefs: android.content.SharedPreferences? = null
+): RawStreamResult = withContext(Dispatchers.IO) {
+    val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
+    var response: okhttp3.Response? = null
+    var reader: java.io.BufferedReader? = null
+    var reqSummary = "POST $requestUrl\nModel: $model\nMessages: ${apiMessages.size}"
+    try {
+        fun buildBody(minimal: Boolean): JsonObject = JsonObject().apply {
+            addProperty("model", model)
+            add("messages", gson.toJsonTree(apiMessages))
+            addProperty("stream", true)
+            addProperty("temperature", temperature)
+            if (topP < 1.0f) addProperty("top_p", String.format("%.2f", topP).toFloat())
+            if (maxTokens > 0) addProperty("max_tokens", maxTokens)
+            if (!minimal) {
+                add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
+                // 与非 agent 路径一致：思考模式开启时请求 enable_thinking（部分服务商需要；不支持会在 400 回退时去掉）
+                if (thinkingMode != ThinkingMode.OFF) addProperty("enable_thinking", true)
+            }
+            if (!tools.isNullOrEmpty()) add("tools", gson.toJsonTree(tools))
+        }
+        fun execute(minimal: Boolean): okhttp3.Response {
+            val body = buildBody(minimal)
+            reqSummary = "POST $requestUrl\nModel: $model\nMessages: ${apiMessages.size}\nBody: $body"
+            val request = Request.Builder()
+                .url(requestUrl)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .post(body.toString().toRequestBody(JSON))
+                .build()
+            return httpClient.newCall(request).execute()
+        }
+
+        var resp = execute(minimal = false)
+        if (!resp.isSuccessful && resp.code == 400) {
+            val firstErr = try { resp.body?.string() } catch (_: Exception) { "" }
+            try { resp.close() } catch (_: Exception) {}
+            prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "agentStream", request = reqSummary, response = "HTTP 400: $firstErr", error = "回退到最简参数重试"), it) }
+            resp = execute(minimal = true)
+        }
+        response = resp
+        if (!resp.isSuccessful) {
+            val errorBody = resp.body?.string() ?: "Unknown error"
+            prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "agentStream", request = reqSummary, response = "HTTP ${resp.code}\n$errorBody", error = "HTTP ${resp.code}"), it) }
+            return@withContext RawStreamResult(error = "API 错误 (${resp.code}): $errorBody")
+        }
+        val responseBody = resp.body ?: return@withContext RawStreamResult(error = "响应体为空")
+        reader = responseBody.charStream().buffered()
+
+        class Acc { var id = ""; var name = ""; val args = StringBuilder() }
+        val toolMap = LinkedHashMap<Int, Acc>()
+        val contentBuf = StringBuilder()
+        val reasoningBuf = StringBuilder()
+        val splitter = ThinkSplitter()
+        var usagePrompt = 0; var usageCompletion = 0; var usageTotal = 0
+        var finishReason = ""
+        var chunkCount = 0
+
+        while (true) {
+            val line = reader!!.readLine() ?: break
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || !trimmed.startsWith("data:")) continue
+            val data = trimmed.substringAfter("data:").trim()
+            if (data == "[DONE]") break
+            chunkCount++
+            try {
+                val obj = gson.fromJson(data, JsonObject::class.java) ?: continue
+                obj.getAsJsonObject("usage")?.let { u ->
+                    u.get("prompt_tokens")?.takeIf { !it.isJsonNull }?.let { usagePrompt = it.asInt }
+                    u.get("completion_tokens")?.takeIf { !it.isJsonNull }?.let { usageCompletion = it.asInt }
+                    u.get("total_tokens")?.takeIf { !it.isJsonNull }?.let { usageTotal = it.asInt }
+                }
+                val choices = obj.getAsJsonArray("choices")
+                if (choices != null && choices.size() > 0) {
+                    val choice = choices[0].asJsonObject
+                    choice.get("finish_reason")?.takeIf { !it.isJsonNull }?.asString?.let { if (it.isNotEmpty()) finishReason = it }
+                    val delta = choice.getAsJsonObject("delta")
+                    if (delta != null) {
+                        val c = delta.get("content")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                        // reasoning_content 为主流字段；部分服务商用 reasoning，两者都读做兜底。
+                        val r = (delta.get("reasoning_content")?.takeIf { !it.isJsonNull }?.asString
+                            ?: delta.get("reasoning")?.takeIf { !it.isJsonNull }?.asString) ?: ""
+                        var outC = ""; var outR = r
+                        if (r.isNotEmpty()) reasoningBuf.append(r)
+                        // content 内可能夹带 <think>…</think>（DeepSeek-R1/QwQ 等），流式安全剥离到思考区，避免污染 Markdown。
+                        if (c.isNotEmpty()) splitter.feed(c,
+                            onContent = { seg -> contentBuf.append(seg); outC += seg },
+                            onReasoning = { seg -> reasoningBuf.append(seg); outR += seg })
+                        if (outC.isNotEmpty() || outR.isNotEmpty()) onDelta(outC, outR)
+                        delta.getAsJsonArray("tool_calls")?.forEach { el ->
+                            val tcObj = el.asJsonObject
+                            val idx = tcObj.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                            val acc = toolMap.getOrPut(idx) { Acc() }
+                            tcObj.get("id")?.takeIf { !it.isJsonNull }?.asString?.let { if (it.isNotEmpty()) acc.id = it }
+                            tcObj.getAsJsonObject("function")?.let { fn ->
+                                fn.get("name")?.takeIf { !it.isJsonNull }?.asString?.let { if (it.isNotEmpty()) acc.name = it }
+                                // arguments 标准为字符串分片累加；个别服务商会直接给 JSON 对象，也停兜底。
+                                fn.get("arguments")?.takeIf { !it.isJsonNull }?.let { argEl ->
+                                    acc.args.append(if (argEl.isJsonPrimitive) argEl.asString else argEl.toString())
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                throw kotlinx.coroutines.CancellationException()
+            } catch (_: Exception) {
+            }
+        }
+
+        // 冲刷 <think> 分离器中挂起的尾部（仅在流以半个标签结尾的边缘情况才有内容）
+        run {
+            val fc = StringBuilder(); val fr = StringBuilder()
+            splitter.flush({ fc.append(it) }, { fr.append(it) })
+            if (fc.isNotEmpty()) contentBuf.append(fc)
+            if (fr.isNotEmpty()) reasoningBuf.append(fr)
+            if (fc.isNotEmpty() || fr.isNotEmpty()) onDelta(fc.toString(), fr.toString())
+        }
+
+        val toolCalls = toolMap.entries.sortedBy { it.key }.mapNotNull { (i, acc) ->
+            if (acc.name.isEmpty()) null
+            else ToolCall(
+                id = acc.id.ifEmpty { "call_$i" }, type = "function",
+                function = ToolCallFunction(name = acc.name, arguments = acc.args.toString())
+            )
+        }
+        prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentStream", request = reqSummary, response = "HTTP ${resp.code}\nChunks: $chunkCount, tools: ${toolCalls.size}, finish: $finishReason"), it) }
+        return@withContext RawStreamResult(
+            content = contentBuf.toString(), reasoning = reasoningBuf.toString(),
+            toolCalls = toolCalls, finishReason = finishReason,
+            promptTokens = usagePrompt, completionTokens = usageCompletion, totalTokens = usageTotal
+        )
+    } catch (_: kotlinx.coroutines.CancellationException) {
+        throw kotlinx.coroutines.CancellationException()
+    } catch (e: Exception) {
+        val errMsg = "连接失败: ${e.message}"
+        prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "agentStream", request = reqSummary, response = "", error = errMsg), it) }
+        return@withContext RawStreamResult(error = errMsg)
     } finally {
         try { reader?.close() } catch (_: Exception) {}
         try { response?.close() } catch (_: Exception) {}

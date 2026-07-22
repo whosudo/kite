@@ -85,6 +85,12 @@ data class SessionSettings(
     val autoGenerateReplies: Boolean = false,
     val agentSearchEnabled: Boolean = true,
     val agentSearchMaxRounds: Int = 10,
+    // Agent 引擎（原生 function-calling 循环）。默认开启，是对旧 agentSearch 路径的严格升级。
+    val agentModeEnabled: Boolean = true,
+    // 是否允许模型调用 app-control 工具（改预设/主题/模型/会话参数）。危险操作仍受审批门保护。
+    val agentAppControlEnabled: Boolean = true,
+    // 审批策略："auto"=全自动 / "dangerous"=仅危险操作确认 / "all"=所有写操作确认。
+    val agentApprovalPolicy: String = "dangerous",
     val includeSystemTime: Boolean = true,
     val userAvatarPath: String = "",
     val aiAvatarPath: String = "",

@@ -62,6 +62,18 @@ data class AgentStreamResult(
     val finishReason: String = ""
 )
 
+/** 底层流式补全的单轮原始结果（供 AgentEngine 使用；同时携带文本、思考、工具调用与用量）。 */
+data class RawStreamResult(
+    val content: String = "",
+    val reasoning: String = "",
+    val toolCalls: List<ToolCall> = emptyList(),
+    val finishReason: String = "",
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val error: String = ""
+)
+
 data class TestResult(val model: String, val success: Boolean, val message: String, val latencyMs: Long = 0L)
 
 // ═══════════════════════ 联网搜索 ═══════════════════════
