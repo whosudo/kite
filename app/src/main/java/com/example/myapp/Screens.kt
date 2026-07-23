@@ -616,17 +616,12 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         isStreaming = true
         saveAll()
 
-        // 记忆系统触发
+        // 记忆系统：关键词触发，写入结构化记忆库（去重）
         if (appConfig.memoryEnabled) {
             val memoryTriggers = listOf("帮我记住", "记住这个", "记住", "记忆", "remember")
             if (memoryTriggers.any { textInput.contains(it, ignoreCase = true) }) {
                 val memoryContent = textInput.replace(Regex("(帮我记住|记住这个|记住|记忆|remember)[:：\\s]*", RegexOption.IGNORE_CASE), "").trim()
-                if (memoryContent.isNotEmpty()) {
-                    val newMemory = if (appConfig.globalMemory.isEmpty()) memoryContent
-                        else appConfig.globalMemory + "\n" + memoryContent
-                    onAppConfigChange(appConfig.copy(globalMemory = newMemory))
-                    saveAppConfig(prefs, appConfig.copy(globalMemory = newMemory))
-                }
+                if (memoryContent.isNotEmpty()) addMemory(prefs, memoryContent)
             }
         }
 
@@ -643,9 +638,12 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             val timeStr = "当前时间：$now ($dayOfWeek)"
             systemPrompt = if (systemPrompt.isNotEmpty()) "$systemPrompt\n\n$timeStr" else timeStr
         }
-        // 注入全局记忆
-        if (appConfig.memoryEnabled && appConfig.globalMemory.isNotEmpty()) {
-            systemPrompt = "【用户记忆信息（请在回答时参考）】\n${appConfig.globalMemory}\n\n$systemPrompt"
+        // 注入长期记忆（结构化记忆库，渐进披露）
+        if (appConfig.memoryEnabled) {
+            val memBlock = buildMemoryPrompt(prefs)
+            if (memBlock.isNotEmpty()) {
+                systemPrompt = if (systemPrompt.isNotEmpty()) "$memBlock\n\n$systemPrompt" else memBlock
+            }
         }
         val ss = session.sessionSettings
         val temperature = ss.temperature
@@ -840,7 +838,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         )
                         val engine = AgentEngine(
                             baseUrl = prov.baseUrl, apiKey = prov.apiKey, model = model,
-                            tools = ToolRegistry.buildTools(ss.agentAppControlEnabled),
+                            tools = ToolRegistry.buildTools(ss.agentAppControlEnabled, appConfig.memoryEnabled),
                             ctx = toolCtx,
                             approvalPolicy = ApprovalPolicy.fromKey(ss.agentApprovalPolicy),
                             maxRounds = ss.agentSearchMaxRounds,
@@ -999,6 +997,26 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 }
             }
 
+            // 记忆自动提炼（主动记忆）：后台抽取值得长期记住的用户事实入库，非阻塞、失败静默
+            if (!wasCancelled && currentS != null && appConfig.memoryEnabled && appConfig.memoryAutoCapture) {
+                val lastUser = currentS.messages.lastOrNull { it.role == "user" }?.content ?: ""
+                val lastAi = currentS.messages.lastOrNull { it.role == "assistant" }?.content ?: ""
+                if (lastUser.isNotBlank() && lastAi.isNotBlank()) {
+                    scope.launch {
+                        try {
+                            val existing = loadMemory(prefs).joinToString("；") { it.content }
+                            val sys = "你是记忆提炼器。从对话中找出【值得长期记住的用户事实】（偏好、身份、目标、长期项目、稳定习惯等），忽略一次性/临时信息。" +
+                                "只输出 JSON 字符串数组，如 [\"喜欢简洁回答\"]；没有则输出 []。每条不超过 40 字，不要与已知记忆重复。"
+                            val usr = "已知记忆：${existing.ifBlank { "（无）" }}\n\n【用户】$lastUser\n【AI】${lastAi.take(1500)}\n\n提炼："
+                            val raw = chatOnce(prov.baseUrl, prov.apiKey, model, sys, usr, 0.2f, 300)
+                            var added = 0
+                            for (fact in parseMemoryArray(raw)) { if (addMemory(prefs, fact) != null) added++ }
+                            if (added > 0) LogStore.add(LogEntry(level = "INFO", tag = "memoryCapture", response = "自动新增 $added 条记忆"), prefs)
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+
         }
     }
 
@@ -1037,8 +1055,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     val timeStr = "当前时间：$now ($dayOfWeek)"
                     systemPrompt = if (systemPrompt.isNotEmpty()) "$systemPrompt\n\n$timeStr" else timeStr
                 }
-                if (appConfig.memoryEnabled && appConfig.globalMemory.isNotEmpty()) {
-                    systemPrompt = "【用户记忆信息（请在回答时参考）】\n${appConfig.globalMemory}\n\n$systemPrompt"
+                if (appConfig.memoryEnabled) {
+                    val memBlock = buildMemoryPrompt(prefs)
+                    if (memBlock.isNotEmpty()) {
+                        systemPrompt = if (systemPrompt.isNotEmpty()) "$memBlock\n\n$systemPrompt" else memBlock
+                    }
                 }
 
                 val messagesToSend = chatMessages.filter { it.role != "status" } + userMsg
@@ -1514,6 +1535,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     // 记忆系统
     if (showMemorySettings) {
         MemorySettingsDialog(
+            prefs = prefs,
             appConfig = appConfig,
             onConfigChange = { newConfig ->
                 onAppConfigChange(newConfig)
@@ -7641,12 +7663,20 @@ fun RolePresetManagerDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemorySettingsDialog(
+    prefs: SharedPreferences,
     appConfig: AppConfig,
     onConfigChange: (AppConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var memoryText by remember { mutableStateOf(appConfig.globalMemory) }
     var enabled by remember { mutableStateOf(appConfig.memoryEnabled) }
+    var autoCapture by remember { mutableStateOf(appConfig.memoryAutoCapture) }
+    var items by remember { mutableStateOf(loadMemory(prefs)) }
+    var newItem by remember { mutableStateOf("") }
+    var bulkText by remember { mutableStateOf("") }
+
+    fun persistFlags() {
+        onConfigChange(appConfig.copy(memoryEnabled = enabled, memoryAutoCapture = autoCapture))
+    }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.fillMaxSize(), shape = RoundedCornerShape(16.dp),
@@ -7656,30 +7686,67 @@ fun MemorySettingsDialog(
                     Icon(Icons.Default.Bookmark, null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(12.dp))
                     Text("记忆系统", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    IconButton(onClick = {
-                        onConfigChange(appConfig.copy(memoryEnabled = enabled, globalMemory = memoryText))
-                        onDismiss()
-                    }) { Icon(Icons.Default.Close, "关闭") }
+                    IconButton(onClick = { persistFlags(); onDismiss() }) { Icon(Icons.Default.Close, "关闭") }
                 }
                 Divider()
                 Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("启用记忆系统", fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Switch(checked = enabled, onCheckedChange = { enabled = it })
+                        Switch(checked = enabled, onCheckedChange = { enabled = it; persistFlags() })
                     }
-                    Text("开启后，在对话中发送包含「记住」「记忆」的消息，内容会自动添加到记忆中。记忆内容会在每次新对话时作为系统提示词注入。",
+                    Text("开启后，AI 可通过工具主动记住/回忆/忘记用户长期信息；也可在消息中用「记住…」手动添加。记忆会在对话时按需注入。",
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                     if (enabled) {
-                        Text("记忆内容", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        OutlinedTextField(value = memoryText, onValueChange = { memoryText = it },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
-                            placeholder = { Text("AI 将记住这些信息，并在新对话中作为上下文...") })
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("自动提炼记忆", fontSize = 14.sp)
+                                Text("每轮对话后自动抽取值得长期记住的事实（会产生少量额外请求）", fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                            }
+                            Switch(checked = autoCapture, onCheckedChange = { autoCapture = it; persistFlags() })
+                        }
+                        Divider()
+                        Text("记忆条目（${items.size}）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(value = newItem, onValueChange = { newItem = it },
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text("新增一条记忆…") })
+                            Spacer(Modifier.width(8.dp))
+                            FilledTonalButton(onClick = {
+                                if (newItem.isNotBlank()) { addMemory(prefs, newItem.trim()); newItem = ""; items = loadMemory(prefs) }
+                            }) { Icon(Icons.Default.Add, "添加", modifier = Modifier.size(18.dp)) }
+                        }
+                        if (items.isEmpty()) {
+                            Text("暂无记忆", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        } else {
+                            items.forEach { item ->
+                                Surface(shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Row(modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(item.content, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                        IconButton(onClick = { deleteMemory(prefs, item.id); items = loadMemory(prefs) },
+                                            modifier = Modifier.size(32.dp)) {
+                                            Icon(Icons.Default.Close, "删除", modifier = Modifier.size(16.dp),
+                                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Divider()
+                        Text("批量导入（每行一条，追加入库）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(value = bulkText, onValueChange = { bulkText = it },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                            placeholder = { Text("每行一条记忆…") })
                         FilledTonalButton(onClick = {
-                            onConfigChange(appConfig.copy(memoryEnabled = enabled, globalMemory = memoryText))
+                            bulkText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addMemory(prefs, it) }
+                            bulkText = ""; items = loadMemory(prefs)
                         }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.Save, null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp)); Text("保存记忆")
+                            Spacer(Modifier.width(6.dp)); Text("导入")
                         }
                     }
                 }

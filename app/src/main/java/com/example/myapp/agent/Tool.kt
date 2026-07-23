@@ -22,7 +22,7 @@ import com.google.gson.JsonObject
 enum class RiskLevel { READ, LOW, WRITE, DESTRUCTIVE }
 
 /** 工具分组，用于在设置中按组启用/禁用。 */
-enum class ToolGroup { BUILTIN, PRESET, THEME, MODEL, SESSION }
+enum class ToolGroup { BUILTIN, PRESET, THEME, MODEL, SESSION, MEMORY }
 
 /** 审批策略。 */
 enum class ApprovalPolicy {

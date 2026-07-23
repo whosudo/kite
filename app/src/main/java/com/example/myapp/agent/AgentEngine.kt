@@ -74,23 +74,22 @@ class AgentEngine(
             // 无工具调用 → 最终回答，结束
             if (result.toolCalls.isEmpty()) return@withContext result
 
-            // 记录 assistant 的 tool_calls 消息
-            apiMessages.add(
+            // 记录 assistant 的 tool_calls 消息。content 为空时省略该字段：
+            // 部分服务商（百炼 Qwen 等）对「空字符串 content + tool_calls」会报错，需省略或置 null。
+            val assistantMsg = LinkedHashMap<String, Any>()
+            assistantMsg["role"] = "assistant"
+            if (result.content.isNotBlank()) assistantMsg["content"] = result.content
+            assistantMsg["tool_calls"] = result.toolCalls.map { tc ->
                 mapOf(
-                    "role" to "assistant",
-                    "content" to result.content,
-                    "tool_calls" to result.toolCalls.map { tc ->
-                        mapOf(
-                            "id" to tc.id,
-                            "type" to "function",
-                            "function" to mapOf(
-                                "name" to (tc.function?.name ?: ""),
-                                "arguments" to (tc.function?.arguments ?: "")
-                            )
-                        )
-                    }
+                    "id" to tc.id,
+                    "type" to "function",
+                    "function" to mapOf(
+                        "name" to (tc.function?.name ?: ""),
+                        "arguments" to (tc.function?.arguments ?: "")
+                    )
                 )
-            )
+            }
+            apiMessages.add(assistantMsg)
 
             // 逐个执行工具调用
             for (tc in result.toolCalls) {

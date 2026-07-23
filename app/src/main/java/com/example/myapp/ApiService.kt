@@ -355,6 +355,7 @@ suspend fun streamChatCompletion(
         var usagePrompt = 0; var usageCompletion = 0; var usageTotal = 0
         var finishReason = ""
         var chunkCount = 0
+        var lastToolIdx = -1  // 用于无 index 服务商的分片归位
 
         while (true) {
             val line = reader!!.readLine() ?: break
@@ -389,7 +390,18 @@ suspend fun streamChatCompletion(
                         if (outC.isNotEmpty() || outR.isNotEmpty()) onDelta(outC, outR)
                         delta.getAsJsonArray("tool_calls")?.forEach { el ->
                             val tcObj = el.asJsonObject
-                            val idx = tcObj.get("index")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                            // index 为标准分片键；个别服务商不发 index，则据 id/name 视为新调用另起槽位，
+                            // 纯 arguments 续片则接上一次的槽位，避免多工具并行时全部并入 index 0。
+                            val explicitIdx = tcObj.get("index")?.takeIf { !it.isJsonNull }?.asInt
+                            val hasIdOrName = tcObj.get("id")?.takeIf { !it.isJsonNull } != null ||
+                                tcObj.getAsJsonObject("function")?.get("name")?.takeIf { !it.isJsonNull } != null
+                            val idx = when {
+                                explicitIdx != null -> explicitIdx
+                                hasIdOrName -> toolMap.size
+                                lastToolIdx >= 0 -> lastToolIdx
+                                else -> 0
+                            }
+                            lastToolIdx = idx
                             val acc = toolMap.getOrPut(idx) { Acc() }
                             tcObj.get("id")?.takeIf { !it.isJsonNull }?.asString?.let { if (it.isNotEmpty()) acc.id = it }
                             tcObj.getAsJsonObject("function")?.let { fn ->
@@ -1032,6 +1044,53 @@ suspend fun generateTitle(
 }
 
 // ─── 网页抓取（HTML → Markdown）────────────────────
+
+/**
+ * 单次非流式补全，返回纯文本内容（失败返回空串）。
+ * 供记忆自动提炼等后台轻量任务复用；短超时，不抛异常。
+ */
+suspend fun chatOnce(
+    baseUrl: String,
+    apiKey: String,
+    model: String,
+    systemPrompt: String,
+    userPrompt: String,
+    temperature: Float = 0.2f,
+    maxTokens: Int = 400
+): String = withContext(Dispatchers.IO) {
+    try {
+        val msgs = mutableListOf<Map<String, Any>>()
+        if (systemPrompt.isNotBlank()) msgs.add(mapOf("role" to "system", "content" to systemPrompt))
+        msgs.add(mapOf("role" to "user", "content" to userPrompt))
+        val json = JsonObject().apply {
+            addProperty("model", model)
+            add("messages", gson.toJsonTree(msgs))
+            addProperty("stream", false)
+            addProperty("temperature", temperature)
+            if (maxTokens > 0) addProperty("max_tokens", maxTokens)
+        }
+        val requestBody = json.toString().toRequestBody("application/json".toMediaType())
+        val request = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
+            .header("Authorization", "Bearer $apiKey")
+            .post(requestBody)
+            .build()
+        val client = httpClient.newBuilder().readTimeout(30, TimeUnit.SECONDS).build()
+        val response = client.newCall(request).execute()
+        try {
+            if (!response.isSuccessful) return@withContext ""
+            val body = response.body?.string() ?: return@withContext ""
+            val respJson = gson.fromJson(body, JsonObject::class.java)
+            respJson.getAsJsonArray("choices")?.get(0)?.asJsonObject
+                ?.getAsJsonObject("message")?.get("content")
+                ?.takeIf { !it.isJsonNull }?.asString?.trim() ?: ""
+        } finally {
+            response.close()
+        }
+    } catch (_: Exception) {
+        ""
+    }
+}
 
 data class FetchResult(val content: String, val success: Boolean, val error: String = "")
 

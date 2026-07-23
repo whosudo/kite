@@ -46,6 +46,8 @@ data class AppConfig(
     // 记忆系统
     val memoryEnabled: Boolean = false,
     val globalMemory: String = "",
+    // 每轮对话后自动提炼「值得长期记住的用户事实」入库（需 memoryEnabled）。
+    val memoryAutoCapture: Boolean = true,
     // AI 功能
     val autoTitle: Boolean = true
 )
