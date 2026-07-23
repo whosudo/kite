@@ -155,6 +155,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import io.noties.markwon.Markwon
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import io.noties.markwon.linkify.LinkifyPlugin
 import com.google.gson.Gson
 import java.io.File
@@ -2429,20 +2430,12 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     }
                 }
 
-                // Token 统计（优先最近一轮的服务端真实用量，否则估算当前上下文）
+                // 仅显示消息数（token 统计已移除）
                 val msgCount = activeSession.messages.size
-                val lastRealTotal = activeSession.messages.lastOrNull { it.totalTokens > 0 && !it.tokensEstimated }
-                val tokenIsEstimated = lastRealTotal == null
-                val approxTokens = remember(msgCount, lastRealTotal?.id) {
-                    if (lastRealTotal != null) lastRealTotal.promptTokens + lastRealTotal.completionTokens
-                    else activeSession.messages.sumOf {
-                        estimateTokens(it.content) + it.attachments.sumOf { a -> estimateTokens(a.contentForApi) }
-                    }
-                }
-                if (approxTokens > 0) {
+                if (msgCount > 0) {
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${if (tokenIsEstimated) "约 " else ""}${String.format("%,d", approxTokens)} tokens · $msgCount 条消息",
+                        Text("$msgCount 条消息",
                             fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
                     }
                 }
@@ -2480,6 +2473,9 @@ private fun getMarkwon(context: android.content.Context): Markwon {
         _markwon = Markwon.builder(context)
             .usePlugin(StrikethroughPlugin.create())
             .usePlugin(LinkifyPlugin.create())
+            // inline 解析器插件：JLatexMathPlugin 的 inlinesEnabled 依赖它，缺失会导致 build() 抛异常、
+            // 进而所有 Markdown 回退为原始文本（** ## 不渲染）。必须在 JLatexMathPlugin 之前注册。
+            .usePlugin(MarkwonInlineParserPlugin.create())
             .usePlugin(JLatexMathPlugin.create(18f) { builder ->
                 builder.inlinesEnabled(true)
                 builder.blocksEnabled(true)
@@ -2783,13 +2779,14 @@ internal fun looksLikeLatex(text: String): Boolean {
     } catch (_: Exception) { false }
 }
 
-/** 将多种 LaTeX 分隔符统一转为 $$...$$，供 Markwon JLatexMath 或 KaTeX 使用 */
+/** 将多种 LaTeX 分隔符统一转为 $...$ / $$...$$，供 Markwon JLatexMath 渲染。
+ *  用 lambda 返回字面替换，避免替换串中 $ 被当作分组引用而损坏内容。 */
 internal fun normalizeLatexDelimiters(text: String): String {
     return try {
         text
-            .replace(Regex("""\\\[([\s\S]*?)\\]"""), "$$1$$")
-            .replace(Regex("""\[(\s*[^\]]*?[\\^_{}][^\]]*?\s*)](?!\()"""), "$$1$$")
-            .replace(Regex("""\\\(([\s\S]*?)\\\)"""), "$$1$$")
+            .replace(Regex("""\\\[([\s\S]*?)\\]""")) { m -> "$$" + m.groupValues[1] + "$$" }
+            .replace(Regex("""\[(\s*[^\]]*?[\\^_{}][^\]]*?\s*)](?!\()""")) { m -> "$$" + m.groupValues[1] + "$$" }
+            .replace(Regex("""\\\(([\s\S]*?)\\\)""")) { m -> "$" + m.groupValues[1] + "$" }
     } catch (_: Exception) { text }
 }
 

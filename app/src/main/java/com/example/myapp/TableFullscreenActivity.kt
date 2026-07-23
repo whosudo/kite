@@ -41,6 +41,7 @@ import com.google.gson.reflect.TypeToken
 import io.noties.markwon.Markwon
 import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
 import io.noties.markwon.linkify.LinkifyPlugin
 
 class TableFullscreenActivity : ComponentActivity() {
@@ -208,6 +209,8 @@ fun SelectableMarkdownCell(
         Markwon.builder(context)
             .usePlugin(StrikethroughPlugin.create())
             .usePlugin(LinkifyPlugin.create())
+            // inline 解析器：inlinesEnabled 依赖它，缺失会使 build() 抛异常、Markdown 回退为原始文本。
+            .usePlugin(MarkwonInlineParserPlugin.create())
             .usePlugin(JLatexMathPlugin.create(18f) { builder ->
                 builder.inlinesEnabled(true)
                 builder.blocksEnabled(true)

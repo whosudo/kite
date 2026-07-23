@@ -87,6 +87,7 @@ dependencies {
     implementation("io.noties.markwon:ext-strikethrough:4.6.2")
     implementation("io.noties.markwon:linkify:4.6.2")
     implementation("io.noties.markwon:ext-latex:4.6.2")
+    implementation("io.noties.markwon:inline-parser:4.6.2")
     implementation("io.noties.markwon:ext-tables:4.6.2")
     implementation("org.jsoup:jsoup:1.17.2")
     // Apache POI - Office文档解析 (docx/xlsx/pptx，已移除 poi-scratchpad 精简体积)
