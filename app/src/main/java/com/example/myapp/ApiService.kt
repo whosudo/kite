@@ -421,6 +421,69 @@ suspend fun streamChatCompletion(
         }
 
         // 冲刷 <think> 分离器中挂起的尾部（仅在流以半个标签结尾的边缘情况才有内容）
+        // ── 回退：流式 + tools 在部分服务商（如阿里 Qwen/百炼）下既不返回 content
+        //    也不返回可解析的 tool_calls，导致 AgentEngine 拿到空结果而静默空白。
+        //    此时用非流式重试一次，从 choices[0].message 取真实结果。
+        if (chunkCount == 0 || (contentBuf.isEmpty() && toolMap.values.none { it.name.isNotEmpty() })) {
+            prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "agentStream", request = reqSummary, response = "流式无内容/无工具调用，回退非流式", error = "stream+tools fallback"), it) }
+            val fbBody = JsonObject().apply {
+                addProperty("model", model)
+                add("messages", gson.toJsonTree(apiMessages))
+                addProperty("stream", false)
+                addProperty("temperature", temperature)
+                if (topP < 1.0f) addProperty("top_p", String.format("%.2f", topP).toFloat())
+                if (maxTokens > 0) addProperty("max_tokens", maxTokens)
+                if (thinkingMode != ThinkingMode.OFF) addProperty("enable_thinking", true)
+                if (!tools.isNullOrEmpty()) add("tools", gson.toJsonTree(tools))
+            }
+            try {
+                val fbReq = Request.Builder()
+                    .url(requestUrl)
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Content-Type", "application/json")
+                    .post(fbBody.toString().toRequestBody(JSON))
+                    .build()
+                val fbClient = httpClient.newBuilder().readTimeout(120, TimeUnit.SECONDS).build()
+                fbClient.newCall(fbReq).execute().use { fbResp ->
+                    if (fbResp.isSuccessful) {
+                        val fbText = fbResp.body?.string() ?: ""
+                        prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentStream", request = reqSummary, response = "回退响应 HTTP ${fbResp.code}\n${fbText.take(500)}"), it) }
+                        val fbObj = gson.fromJson(fbText, JsonObject::class.java)
+                        val fbChoice = fbObj?.getAsJsonArray("choices")?.firstOrNull()?.asJsonObject
+                        val fbMessage = fbChoice?.getAsJsonObject("message")
+                        if (fbMessage != null) {
+                            val fbContent = fbMessage.get("content")?.takeIf { !it.isJsonNull }?.asString ?: ""
+                            val fbReasoning = (fbMessage.get("reasoning_content")?.takeIf { !it.isJsonNull }?.asString
+                                ?: fbMessage.get("reasoning")?.takeIf { !it.isJsonNull }?.asString) ?: ""
+                            var outC = ""; var outR = ""
+                            if (fbReasoning.isNotEmpty()) { reasoningBuf.append(fbReasoning); outR += fbReasoning }
+                            if (fbContent.isNotEmpty()) {
+                                splitter.feed(fbContent,
+                                    onContent = { seg -> contentBuf.append(seg); outC += seg },
+                                    onReasoning = { seg -> reasoningBuf.append(seg); outR += seg })
+                            }
+                            if (outC.isNotEmpty() || outR.isNotEmpty()) onDelta(outC, outR)
+                            fbMessage.getAsJsonArray("tool_calls")?.forEach { el ->
+                                val tcObj = el.asJsonObject
+                                val idx = toolMap.size
+                                val acc = toolMap.getOrPut(idx) { Acc() }
+                                tcObj.get("id")?.takeIf { !it.isJsonNull }?.asString?.let { if (it.isNotEmpty()) acc.id = it }
+                                tcObj.getAsJsonObject("function")?.let { fn ->
+                                    fn.get("name")?.takeIf { !it.isJsonNull }?.asString?.let { if (it.isNotEmpty()) acc.name = it }
+                                    fn.get("arguments")?.takeIf { !it.isJsonNull }?.let { arg ->
+                                        acc.args.append(if (arg.isJsonPrimitive) arg.asString else arg.toString())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                throw kotlinx.coroutines.CancellationException()
+            } catch (_: Exception) {
+            }
+        }
+
         run {
             val fc = StringBuilder(); val fr = StringBuilder()
             splitter.flush({ fc.append(it) }, { fr.append(it) })

@@ -72,7 +72,12 @@ class AgentEngine(
             last = result
 
             // 无工具调用 → 最终回答，结束
-            if (result.toolCalls.isEmpty()) return@withContext result
+            if (result.toolCalls.isEmpty()) {
+                if (result.content.isBlank()) {
+                    onEvent(AgentEvent.Failed("模型未返回内容（该模型可能不支持 function-calling 流式响应，可尝试关闭 Agent 引擎）"))
+                }
+                return@withContext result
+            }
 
             // 记录 assistant 的 tool_calls 消息。content 为空时省略该字段：
             // 部分服务商（百炼 Qwen 等）对「空字符串 content + tool_calls」会报错，需省略或置 null。

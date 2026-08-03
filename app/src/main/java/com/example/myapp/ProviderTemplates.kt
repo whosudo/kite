@@ -42,7 +42,7 @@ val providerTemplates: List<ProviderTemplate> = listOf(
         listOf("glm-4-plus", "glm-4-flash", "glm-4-air")
     ),
     ProviderTemplate(
-        "阿里通义 Qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "阿里通义 Qwen", "https://dashscope.aliyuncs.com/compatible-mode",
         listOf("qwen-max", "qwen-plus", "qwen-turbo")
     ),
     ProviderTemplate(
