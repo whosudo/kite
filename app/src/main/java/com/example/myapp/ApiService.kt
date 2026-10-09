@@ -18,6 +18,37 @@ private val httpClient = OkHttpClient.Builder()
     .writeTimeout(30, TimeUnit.SECONDS)
     .build()
 
+// ─── baseUrl 归一化 ───────────────────────────────────────────
+//
+// 下面所有端点都自行拼接版本段（/chat/completions、/models），因此 baseUrl 若已自带
+// 版本段就不能再补一个 /v1，否则会拼出 /v1/v1/… 这种必然 404 的路径。
+// 服务商模板给的大多是自带版本段的形态（OpenAI /v1、智谱 /api/paas/v4、火山 /api/v3、
+// Groq /openai/v1），Gemini 给到 /v1beta/openai，同样视为「已就位」；
+// 阿里通义给的 /compatible-mode 不带版本段，正常补 /v1。
+
+/** 结尾已是版本段（/v1、/v1beta…）或 OpenAI 兼容面（/openai）时，视为 API 根已完整。 */
+private val API_ROOT_SUFFIX = Regex("""/(v\d+[a-z]*|openai)$""", RegexOption.IGNORE_CASE)
+
+/** 去掉用户可能多填的完整端点尾巴，得到裸 baseUrl。 */
+private fun bareBaseUrl(baseUrl: String): String = baseUrl.trim()
+    .trimEnd('/')
+    .removeSuffix("/chat/completions")
+    .removeSuffix("/completions")
+    .removeSuffix("/models")
+    .trimEnd('/')
+
+/** 归一化成 API 根：已自带版本段则原样使用，否则补 /v1。 */
+internal fun apiRoot(baseUrl: String): String {
+    val bare = bareBaseUrl(baseUrl)
+    return if (API_ROOT_SUFFIX.containsMatchIn(bare)) bare else "$bare/v1"
+}
+
+/** 对话补全端点。 */
+internal fun chatCompletionsUrl(baseUrl: String): String = "${apiRoot(baseUrl)}/chat/completions"
+
+/** 模型列表端点。 */
+internal fun modelsUrl(baseUrl: String): String = "${apiRoot(baseUrl)}/models"
+
 // ─── 流式聊天（支持系统消息、温度、思考模式）────────
 
 suspend fun streamChat(
@@ -38,7 +69,7 @@ suspend fun streamChat(
 ): AgentStreamResult = withContext(Dispatchers.IO) {
     var response: okhttp3.Response? = null
     var reader: java.io.BufferedReader? = null
-    val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
+    val requestUrl = chatCompletionsUrl(baseUrl)
     val msgCount = messages.size
     var reqSummary = "POST $requestUrl\nModel: $model\nMessages: $msgCount"
     try {
@@ -300,7 +331,7 @@ suspend fun streamChatCompletion(
     onDelta: suspend (content: String, reasoning: String) -> Unit,
     prefs: android.content.SharedPreferences? = null
 ): RawStreamResult = withContext(Dispatchers.IO) {
-    val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
+    val requestUrl = chatCompletionsUrl(baseUrl)
     var response: okhttp3.Response? = null
     var reader: java.io.BufferedReader? = null
     var reqSummary = "POST $requestUrl\nModel: $model\nMessages: ${apiMessages.size}"
@@ -570,7 +601,7 @@ suspend fun agentChat(
         prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentChat", request = "第 $round 轮请求 (${apiMessages.size} 条消息)"), it) }
 
         // 用非流式请求检测 tool_calls（mimo-v2.5 流式模式不返回 tool_calls）
-        val requestUrl = "${baseUrl.trimEnd('/')}/v1/chat/completions"
+        val requestUrl = chatCompletionsUrl(baseUrl)
         val body = JsonObject().apply {
             addProperty("model", model)
             add("messages", gson.toJsonTree(apiMessages))
@@ -713,7 +744,7 @@ suspend fun fetchModels(
 ): Result<List<String>> = withContext(Dispatchers.IO) {
     try {
         val request = Request.Builder()
-            .url("${baseUrl.removeSuffix("/")}/v1/models")
+            .url(modelsUrl(baseUrl))
             .header("Authorization", "Bearer $apiKey")
             .get()
             .build()
@@ -758,7 +789,7 @@ suspend fun testModel(
         }
 
         val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
+            .url(chatCompletionsUrl(baseUrl))
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
             .post(body.toString().toRequestBody(JSON))
@@ -1074,7 +1105,7 @@ suspend fun generateTitle(
 
         val requestBody = json.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
+            .url(chatCompletionsUrl(baseUrl))
             .header("Authorization", "Bearer $apiKey")
             .post(requestBody)
             .build()
@@ -1134,7 +1165,7 @@ suspend fun chatOnce(
         }
         val requestBody = json.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
+            .url(chatCompletionsUrl(baseUrl))
             .header("Authorization", "Bearer $apiKey")
             .post(requestBody)
             .build()
@@ -1313,7 +1344,7 @@ suspend fun generateQuestions(
 
         val requestBody = json.toString().toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
-            .url("${baseUrl.trimEnd('/')}/v1/chat/completions")
+            .url(chatCompletionsUrl(baseUrl))
             .header("Authorization", "Bearer $apiKey")
             .post(requestBody)
             .build()
