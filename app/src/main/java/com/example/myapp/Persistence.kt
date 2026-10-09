@@ -87,8 +87,11 @@ fun saveSessions(prefs: SharedPreferences, sessions: List<ChatSession>) {
 fun loadActiveSessionId(prefs: SharedPreferences): String? = prefs.getString("active_session", null)
 fun saveActiveSessionId(prefs: SharedPreferences, id: String) = prefs.edit().putString("active_session", id).apply()
 
+// 默认只给一个空的 DeepSeek 供应商骨架：**模型列表留空**，由用户在设置里「获取模型」导入或手填。
+// 刻意不内置写死的模型 id —— 厂商下线旧模型（如 deepseek-chat / deepseek-reasoner）后，
+// 内置 id 会变成首启就报错的死数据。
 private fun defaultProviders() = mutableListOf(
-    ApiProvider(name = "DeepSeek", baseUrl = "https://api.deepseek.com", apiKey = "", models = listOf("deepseek-chat", "deepseek-reasoner"))
+    ApiProvider(name = "DeepSeek", baseUrl = "https://api.deepseek.com", apiKey = "", models = emptyList())
 )
 
 fun generateId(): String = System.currentTimeMillis().toString(36) + (0..999999).random().toString(36) + (0..999999).random().toString(36)

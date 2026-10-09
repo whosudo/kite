@@ -374,7 +374,12 @@ class SwitchModelTool : Tool {
             ctx.vm.modelIndexState.value = mIdx
             ctx.vm.saveAll()
         }
-        val finalModel = provs[pIdx].models[mIdx]
+        val finalModel = provs[pIdx].models.getOrNull(mIdx)
+            ?: return ToolResult(
+                "供应商「${provs[pIdx].name}」的模型列表里没有第 ${mIdx + 1} 个模型（可能刚被删掉）。" +
+                    "可用 list_providers_and_models 重新查看。",
+                false, "未找到"
+            )
         return ToolResult("已切换到 ${provs[pIdx].name} / $finalModel。将在下一条消息生效。", true, "模型→$finalModel")
     }
 }

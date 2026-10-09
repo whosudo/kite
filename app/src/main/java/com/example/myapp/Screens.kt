@@ -1785,7 +1785,21 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             saveAll()
                         },
                         onUpdateProvider = { index, provider ->
+                            // 模型列表可能在设置里被增删，而 modelIndex 是**下标**：
+                            // 删掉排在前面的模型会让下标整体前移，若不重映射，当前模型会被静默换成别的。
+                            // 所以按 id 重新定位；id 已不存在则退到最后一个有效下标。
+                            val prevModelId = providers.getOrNull(index)?.models?.getOrNull(modelIndex)
                             providers[index] = provider
+                            if (index == providerIndex) {
+                                val newModels = provider.models
+                                val byId = prevModelId?.let { newModels.indexOf(it) } ?: -1
+                                modelIndex = when {
+                                    newModels.isEmpty() -> 0
+                                    byId >= 0 -> byId
+                                    modelIndex > newModels.lastIndex -> newModels.lastIndex
+                                    else -> modelIndex
+                                }
+                            }
                             saveAll()
                         },
                         onAddProvider = {
@@ -2506,6 +2520,30 @@ private fun getMarkwon(context: android.content.Context): Markwon {
     return _markwon!!
 }
 
+/**
+ * 把 Markdown 渲染进 TextView —— **必须走 `Markwon.setMarkdown`，不要自己 `tv.text = markwon.toMarkdown(md)`**。
+ *
+ * 这是"LaTeX 公式不渲染"的根因：`JLatexMathPlugin` 依赖 `beforeSetText` / `afterSetText` 两个钩子
+ * 去调度公式的异步 drawable（`JLatexAsyncDrawableSpan` 先画**原始 LaTeX 源码**当占位符，
+ * 后台渲染完成后才替换成排版结果）。手工给 `tv.text` 赋值会跳过这两个钩子，异步 loader 永不启动，
+ * 公式就永远停在"显示源码"的占位状态——看起来像渲染坏了，其实解析与插件都是好的。
+ *
+ * （Markwon 4.6.2 的公开方法只有 `setMarkdown(TextView, String)` 与
+ *   `setParsedMarkdown(TextView, Spanned)`。用后者可以复用已经 parse 好的 Spanned。）
+ *
+ * 用 `tv.tag` 记住上次渲染的文本，避免每次重组都重新解析。
+ */
+internal fun markwonSetText(tv: android.widget.TextView, markdown: String) {
+    if (tv.tag == markdown) return
+    tv.tag = markdown
+    try {
+        getMarkwon(tv.context).setMarkdown(tv, markdown)
+    } catch (e: Throwable) {
+        android.util.Log.w("MarkwonSetText", "Markdown 渲染失败，回退为原文", e)
+        tv.text = markdown
+    }
+}
+
 data class CodeBlock(val language: String, val content: String)
 
 /** 判断内容是否包含代码块 */
@@ -2800,14 +2838,28 @@ internal fun looksLikeLatex(text: String): Boolean {
     } catch (_: Exception) { false }
 }
 
-/** 将多种 LaTeX 分隔符统一转为 $...$ / $$...$$，供 Markwon JLatexMath 渲染。
- *  用 lambda 返回字面替换，避免替换串中 $ 被当作分组引用而损坏内容。 */
+/** 将多种 LaTeX 分隔符统一转为 Markwon JLatexMath 认识的 `$$…$$`。
+ *  用 lambda 返回字面替换，避免替换串中 $ 被当作分组引用而损坏内容。
+ *
+ *  **注意：ext-latex 的行内语法也是 `$$…$$`，不是 `$…$`。**
+ *  反编译 `JLatexMathInlineProcessor` 可见：`specialCharacter()` 返回 `$`（36），
+ *  但 `parse()` 用的正则是 `(\${2})([\s\S]+?)\1` —— 必须两个 `$` 才匹配。
+ *  所以单 `$E=mc^2$` 只会触发解析器然后匹配失败、原样显示成文本。
+ *  最后一条 replace 负责把单 `$…$` 补成 `$$…$$`。
+ *
+ *  该 replace 带两道守卫，避免误伤正文里的美元金额：
+ *  · 前后不能再有 `$`（不碰已经是 `$$…$$` 的）；
+ *  · 内容里必须含 `\ ^ _ = + * / { }` 之一，且首尾不能是空白。
+ *    于是 `$E=mc^2$`、`$\alpha$` 会被转换，而 `$5 and $10`、`$100$` 保持原样。 */
 internal fun normalizeLatexDelimiters(text: String): String {
     return try {
         text
             .replace(Regex("""\\\[([\s\S]*?)\\]""")) { m -> "$$" + m.groupValues[1] + "$$" }
             .replace(Regex("""\[(\s*[^\]]*?[\\^_{}][^\]]*?\s*)](?!\()""")) { m -> "$$" + m.groupValues[1] + "$$" }
-            .replace(Regex("""\\\(([\s\S]*?)\\\)""")) { m -> "$" + m.groupValues[1] + "$" }
+            .replace(Regex("""\\\(([\s\S]*?)\\\)""")) { m -> "$$" + m.groupValues[1] + "$$" }
+            .replace(
+                Regex("""(?<!\$)\$(?!\s)([^\$\n]*?[\\^_=+*/{}][^\$\n]*?)(?<!\s)\$(?!\$)""")
+            ) { m -> "$$" + m.groupValues[1] + "$$" }
     } catch (_: Exception) { text }
 }
 
@@ -2820,12 +2872,7 @@ fun InlineMarkdownCell(
     maxLines: Int = 5
 ) {
     // LaTeX 通过 Markwon JLatexMath 统一渲染（行内/块级）
-    val context = LocalContext.current
     val normalizedMarkdown = remember(markdown) { normalizeLatexDelimiters(markdown) }
-    val spanned = remember(normalizedMarkdown) {
-        try { getMarkwon(context).toMarkdown(normalizedMarkdown) }
-        catch (_: Exception) { android.text.SpannedString(normalizedMarkdown) }
-    }
     AndroidView(
         factory = {
             android.widget.TextView(it).apply {
@@ -2841,7 +2888,7 @@ fun InlineMarkdownCell(
         },
         update = { tv ->
             tv.setTextColor(color.toArgb())
-            tv.text = spanned
+            markwonSetText(tv, normalizedMarkdown)
         },
         modifier = modifier
     )
@@ -3008,10 +3055,6 @@ fun MarkdownText(
                 is MarkdownBlock.Text -> {
                     if (block.content.isNotBlank()) {
                         val normalizedContent = remember(block.content) { normalizeLatexDelimiters(block.content) }
-                        val spanned = remember(normalizedContent) {
-                            try { getMarkwon(context).toMarkdown(normalizedContent) }
-                            catch (_: Exception) { android.text.SpannedString(normalizedContent) }
-                        }
                         AndroidView(
                             factory = {
                                 android.widget.TextView(it).apply {
@@ -3029,7 +3072,7 @@ fun MarkdownText(
                             update = { tv ->
                                 tv.setTextColor(color.toArgb())
                                 tv.setLinkTextColor(linkColor.toArgb())
-                                tv.text = spanned
+                                markwonSetText(tv, normalizedContent)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -3047,10 +3090,8 @@ fun MarkdownText(
                 }
                 is MarkdownBlock.Latex -> {
                     // 块级公式：Markwon JLatexMath 渲染（不再使用 KaTeX/WebView）
-                    val latexSpanned = remember(block.content) {
-                        try { getMarkwon(context).toMarkdown("$$\n${block.content}\n$$") }
-                        catch (_: Exception) { android.text.SpannedString(block.content) }
-                    }
+                    // $$ 独占一行是 JLatexMathPlugin 的块级语法
+                    val latexMarkdown = "$$\n${block.content}\n$$"
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
@@ -3068,7 +3109,7 @@ fun MarkdownText(
                             },
                             update = { tv ->
                                 tv.setTextColor(color.toArgb())
-                                tv.text = latexSpanned
+                                markwonSetText(tv, latexMarkdown)
                             },
                             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                         )

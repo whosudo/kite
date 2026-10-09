@@ -218,10 +218,6 @@ fun SelectableMarkdownCell(
             .build()
     }
     val normalizedMarkdown = remember(markdown) { normalizeLatexDelimiters(markdown) }
-    val spanned = remember(normalizedMarkdown) {
-        try { markwon.toMarkdown(normalizedMarkdown) }
-        catch (_: Exception) { android.text.SpannedString(normalizedMarkdown) }
-    }
     AndroidView(
         factory = {
             android.widget.TextView(it).apply {
@@ -235,7 +231,13 @@ fun SelectableMarkdownCell(
         },
         update = { tv ->
             tv.setTextColor(color.toArgb())
-            tv.text = spanned
+            // 与 Screens.kt 同理：必须走 markwon.setMarkdown，否则 JLatexMathPlugin 的
+            // beforeSetText / afterSetText 钩子不触发，公式会永远停在"原始 LaTeX 源码"的占位状态。
+            if (tv.tag != normalizedMarkdown) {
+                tv.tag = normalizedMarkdown
+                try { markwon.setMarkdown(tv, normalizedMarkdown) }
+                catch (_: Throwable) { tv.text = normalizedMarkdown }
+            }
         },
         modifier = modifier
     )
