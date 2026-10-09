@@ -1,5 +1,6 @@
 package com.example.myapp.agent
 
+import com.example.myapp.ApiProtocol
 import com.example.myapp.ChatMessage
 import com.example.myapp.RawStreamResult
 import com.example.myapp.ThinkingMode
@@ -21,7 +22,9 @@ class AgentEngine(
     private val ctx: ToolContext,
     private val approvalPolicy: ApprovalPolicy,
     private val maxRounds: Int,
-    private val prefs: android.content.SharedPreferences?
+    private val prefs: android.content.SharedPreferences?,
+    /** 供应商使用的线协议。三种协议都已支持工具调用，因此这里不做协议门控。 */
+    private val protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
 ) {
     private val toolsByName: Map<String, Tool> = tools.associateBy { it.name }
     private val toolDefs = tools.map { it.toDefinition() }
@@ -63,7 +66,8 @@ class AgentEngine(
                 temperature = temperature, topP = topP, maxTokens = maxTokens,
                 thinkingMode = thinkingMode,
                 onDelta = { c, r -> if (c.isNotEmpty() || r.isNotEmpty()) onEvent(AgentEvent.Delta(c, r)) },
-                prefs = prefs
+                prefs = prefs,
+                protocol = protocol
             )
             if (result.error.isNotEmpty()) {
                 onEvent(AgentEvent.Failed(result.error))

@@ -517,3 +517,382 @@ internal suspend fun protocolChatStream(
         runCatching { response?.close() }
     }
 }
+
+// ─── 工具调用支持（Anthropic / Responses）────────────────────────────
+//
+// AgentEngine 交给网络层的是 **OpenAI 形状**的 apiMessages：
+//   {role:"system", content:String}
+//   {role:"user"|"assistant", content:String 或 [{type:"text",text} | {type:"image_url",image_url:{url}}]}
+//   {role:"assistant", content?:String, tool_calls:[{id, type:"function", function:{name, arguments}}]}
+//   {role:"tool", tool_call_id:String, content:String}
+// 这里把它翻译成各协议自己的形状；流式累积出的工具调用复用上面已经验证过的解析逻辑。
+
+/** 把 OpenAI 形状的 content 拆成纯文本与 (mediaType, base64) 图片列表。 */
+private fun splitOpenAiContent(content: Any?): Pair<String, MutableList<Pair<String, String>>> {
+    val text = StringBuilder()
+    val images = mutableListOf<Pair<String, String>>()
+    if (content is String) {
+        text.append(content)
+    } else if (content is List<*>) {
+        for (part in content) {
+            val p = part as? Map<*, *> ?: continue
+            when (p["type"]) {
+                "text" -> text.append(p["text"] as? String ?: "")
+                "image_url" -> {
+                    val url = ((p["image_url"] as? Map<*, *>)?.get("url") as? String) ?: ""
+                    val marker = "base64,"
+                    val i = url.indexOf(marker)
+                    if (i >= 0) {
+                        val media = url.substringAfter("data:", "").substringBefore(";").ifBlank { "image/jpeg" }
+                        images.add(media to url.substring(i + marker.length))
+                    }
+                }
+            }
+        }
+    }
+    return text.toString() to images
+}
+
+/** Anthropic 的工具定义：{name, description, input_schema}。 */
+private fun anthropicToolsJson(tools: List<ToolDefinition>?): JsonArray? {
+    if (tools.isNullOrEmpty()) return null
+    val arr = JsonArray()
+    for (t in tools) {
+        arr.add(JsonObject().apply {
+            addProperty("name", t.function.name)
+            addProperty("description", t.function.description)
+            add("input_schema", gson.toJsonTree(t.function.parameters))
+        })
+    }
+    return arr
+}
+
+/** Responses 的工具定义：{type:"function", name, description, parameters}。 */
+private fun responsesToolsJson(tools: List<ToolDefinition>?): JsonArray? {
+    if (tools.isNullOrEmpty()) return null
+    val arr = JsonArray()
+    for (t in tools) {
+        arr.add(JsonObject().apply {
+            addProperty("type", "function")
+            addProperty("name", t.function.name)
+            addProperty("description", t.function.description)
+            add("parameters", gson.toJsonTree(t.function.parameters))
+        })
+    }
+    return arr
+}
+
+/**
+ * Anthropic：system 抽出来单独传；assistant 的 tool_calls 变成 `tool_use` 内容块；
+ * role:"tool" 变 `tool_result` 且**连续多条合并进同一条 user 消息**（Anthropic 要求 tool_result 出现在 user 消息里）。
+ */
+private fun toAnthropicMessages(apiMessages: List<Map<String, Any>>): Pair<String, JsonArray> {
+    val system = StringBuilder()
+    val out = JsonArray()
+    var pendingToolResults: MutableList<JsonObject>? = null
+
+    fun flushToolResults() {
+        val pend = pendingToolResults ?: return
+        if (pend.isNotEmpty()) {
+            out.add(JsonObject().apply {
+                addProperty("role", "user")
+                add("content", JsonArray().apply { pend.forEach { add(it) } })
+            })
+        }
+        pendingToolResults = null
+    }
+
+    for (m in apiMessages) {
+        val role = m["role"] as? String ?: continue
+        if (role == "system") {
+            val t = splitOpenAiContent(m["content"]).first
+            if (t.isNotBlank()) {
+                if (system.isNotEmpty()) system.append("\n\n")
+                system.append(t)
+            }
+            continue
+        }
+        if (role == "tool") {
+            val bucket = pendingToolResults ?: mutableListOf<JsonObject>().also { pendingToolResults = it }
+            bucket.add(JsonObject().apply {
+                addProperty("type", "tool_result")
+                addProperty("tool_use_id", m["tool_call_id"] as? String ?: "")
+                addProperty("content", splitOpenAiContent(m["content"]).first)
+            })
+            continue
+        }
+        flushToolResults()
+        val (text, images) = splitOpenAiContent(m["content"])
+        val toolCalls = m["tool_calls"] as? List<*>
+        if (role == "assistant" && !toolCalls.isNullOrEmpty()) {
+            val blocks = JsonArray()
+            if (text.isNotEmpty()) {
+                blocks.add(JsonObject().apply {
+                    addProperty("type", "text")
+                    addProperty("text", text)
+                })
+            }
+            for (tc in toolCalls) {
+                val tco = tc as? Map<*, *> ?: continue
+                val fn = tco["function"] as? Map<*, *> ?: continue
+                blocks.add(JsonObject().apply {
+                    addProperty("type", "tool_use")
+                    addProperty("id", tco["id"] as? String ?: "")
+                    addProperty("name", fn["name"] as? String ?: "")
+                    // Anthropic 的 input 必须是对象，而 OpenAI 形状里 arguments 是 JSON 字符串
+                    val parsed = runCatching { JsonParser.parseString(fn["arguments"] as? String ?: "{}") }.getOrNull()
+                    add("input", if (parsed != null && parsed.isJsonObject) parsed else JsonObject())
+                })
+            }
+            out.add(JsonObject().apply {
+                addProperty("role", "assistant")
+                add("content", blocks)
+            })
+            continue
+        }
+        out.add(JsonObject().apply {
+            addProperty("role", role)
+            if (images.isEmpty()) {
+                addProperty("content", text)
+            } else {
+                val blocks = JsonArray()
+                for ((media, data) in images) {
+                    blocks.add(JsonObject().apply {
+                        addProperty("type", "image")
+                        add("source", JsonObject().apply {
+                            addProperty("type", "base64")
+                            addProperty("media_type", media)
+                            addProperty("data", data)
+                        })
+                    })
+                }
+                if (text.isNotEmpty()) {
+                    blocks.add(JsonObject().apply {
+                        addProperty("type", "text")
+                        addProperty("text", text)
+                    })
+                }
+                add("content", blocks)
+            }
+        })
+    }
+    flushToolResults()
+    return system.toString() to out
+}
+
+/**
+ * Responses：system 变 `instructions`；工具调用与结果是与 message **并列的 item**
+ * （`function_call` / `function_call_output`），不像 Chat Completions 那样挂在消息上。
+ */
+private fun toResponsesInput(apiMessages: List<Map<String, Any>>): Pair<String, JsonArray> {
+    val instructions = StringBuilder()
+    val out = JsonArray()
+    for (m in apiMessages) {
+        val role = m["role"] as? String ?: continue
+        if (role == "system") {
+            val t = splitOpenAiContent(m["content"]).first
+            if (t.isNotBlank()) {
+                if (instructions.isNotEmpty()) instructions.append("\n\n")
+                instructions.append(t)
+            }
+            continue
+        }
+        if (role == "tool") {
+            out.add(JsonObject().apply {
+                addProperty("type", "function_call_output")
+                addProperty("call_id", m["tool_call_id"] as? String ?: "")
+                addProperty("output", splitOpenAiContent(m["content"]).first)
+            })
+            continue
+        }
+        val (text, images) = splitOpenAiContent(m["content"])
+        if (text.isNotEmpty() || images.isNotEmpty()) {
+            val parts = JsonArray()
+            if (text.isNotEmpty()) {
+                parts.add(JsonObject().apply {
+                    addProperty("type", if (role == "assistant") "output_text" else "input_text")
+                    addProperty("text", text)
+                })
+            }
+            for ((media, data) in images) {
+                parts.add(JsonObject().apply {
+                    addProperty("type", "input_image")
+                    addProperty("image_url", "data:$media;base64,$data")
+                })
+            }
+            out.add(JsonObject().apply {
+                addProperty("role", role)
+                add("content", parts)
+            })
+        }
+        val toolCalls = m["tool_calls"] as? List<*>
+        if (!toolCalls.isNullOrEmpty()) {
+            for (tc in toolCalls) {
+                val tco = tc as? Map<*, *> ?: continue
+                val fn = tco["function"] as? Map<*, *> ?: continue
+                out.add(JsonObject().apply {
+                    addProperty("type", "function_call")
+                    addProperty("call_id", tco["id"] as? String ?: "")
+                    addProperty("name", fn["name"] as? String ?: "")
+                    addProperty("arguments", fn["arguments"] as? String ?: "{}")
+                })
+            }
+        }
+    }
+    return instructions.toString() to out
+}
+
+/** 由 OpenAI 形状的 apiMessages（可含工具）构造请求体。 */
+private fun buildBodyFromApi(
+    protocol: ApiProtocol,
+    model: String,
+    apiMessages: List<Map<String, Any>>,
+    tools: List<ToolDefinition>?,
+    stream: Boolean,
+    temperature: Float,
+    topP: Float,
+    maxTokens: Int
+): JsonObject {
+    val body = JsonObject()
+    body.addProperty("model", model)
+    body.addProperty("stream", stream)
+    if (temperature >= 0f) {
+        val t = if (protocol == ApiProtocol.ANTHROPIC_MESSAGES) temperature.coerceAtMost(1f) else temperature.coerceAtMost(2f)
+        body.addProperty("temperature", t)
+    }
+    if (topP < 1.0f) body.addProperty("top_p", topP)
+    if (protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
+        val pair = toAnthropicMessages(apiMessages)
+        // Anthropic 的 max_tokens 必填
+        body.addProperty("max_tokens", if (maxTokens > 0) maxTokens else 4096)
+        if (pair.first.isNotBlank()) body.addProperty("system", pair.first)
+        body.add("messages", pair.second)
+        val toolsJson = anthropicToolsJson(tools)
+        if (toolsJson != null) body.add("tools", toolsJson)
+    } else {
+        val pair = toResponsesInput(apiMessages)
+        if (maxTokens > 0) body.addProperty("max_output_tokens", maxTokens)
+        if (pair.first.isNotBlank()) body.addProperty("instructions", pair.first)
+        body.add("input", pair.second)
+        val toolsJson = responsesToolsJson(tools)
+        if (toolsJson != null) body.add("tools", toolsJson)
+    }
+    return body
+}
+
+private fun protocolRequest(
+    protocol: ApiProtocol,
+    url: String,
+    apiKey: String,
+    body: JsonObject,
+    acceptSse: Boolean
+): Request {
+    val builder = Request.Builder()
+        .url(url)
+        .withProtocolAuth(protocol, apiKey)
+        .header("Content-Type", "application/json")
+    if (acceptSse) builder.header("Accept", "text/event-stream")
+    return builder.post(body.toString().toRequestBody(PROTO_JSON)).build()
+}
+
+/** 非流式 + 工具（用于连通性回退）。 */
+internal suspend fun protocolChatOnceWithTools(
+    protocol: ApiProtocol,
+    baseUrl: String,
+    apiKey: String,
+    model: String,
+    apiMessages: List<Map<String, Any>>,
+    tools: List<ToolDefinition>?,
+    temperature: Float,
+    topP: Float,
+    maxTokens: Int,
+    prefs: android.content.SharedPreferences? = null
+): RawStreamResult = withContext(Dispatchers.IO) {
+    val url = protocolRequestUrl(baseUrl, protocol)
+    val body = buildBodyFromApi(protocol, model, apiMessages, tools, false, temperature, topP, maxTokens)
+    try {
+        protoClient.newCall(protocolRequest(protocol, url, apiKey, body, false)).execute().use { resp ->
+            val text = resp.body?.string() ?: ""
+            if (!resp.isSuccessful) {
+                prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolTools", request = "POST $url ($model)", response = "HTTP ${resp.code}", error = text.take(300)), it) }
+                return@withContext RawStreamResult(error = "HTTP ${resp.code}: ${text.take(200)}")
+            }
+            parseFull(protocol, text)
+        }
+    } catch (e: Exception) {
+        prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolTools", request = "POST $url ($model)", error = e.message ?: "unknown"), it) }
+        RawStreamResult(error = e.message ?: "请求失败")
+    }
+}
+
+/**
+ * 流式 + 工具（Anthropic / Responses 的 Agent 路径）。
+ *
+ * 与普通对话版一样带**空流回退**：某些网关在 `stream + tools` 组合下既不返回内容也不返回工具调用
+ * （Qwen/DashScope 就是这个毛病），此时自动改为非流式重试一次，避免出现空白气泡。
+ */
+internal suspend fun protocolChatStreamWithTools(
+    protocol: ApiProtocol,
+    baseUrl: String,
+    apiKey: String,
+    model: String,
+    apiMessages: List<Map<String, Any>>,
+    tools: List<ToolDefinition>?,
+    temperature: Float,
+    topP: Float,
+    maxTokens: Int,
+    onDelta: suspend (content: String, reasoning: String) -> Unit,
+    prefs: android.content.SharedPreferences? = null
+): RawStreamResult = withContext(Dispatchers.IO) {
+    val url = protocolRequestUrl(baseUrl, protocol)
+    val body = buildBodyFromApi(protocol, model, apiMessages, tools, true, temperature, topP, maxTokens)
+    val st = StreamState()
+    var response: okhttp3.Response? = null
+    var failure = ""
+    try {
+        response = protoClient.newCall(protocolRequest(protocol, url, apiKey, body, true)).execute()
+        if (!response.isSuccessful) {
+            val err = response.body?.string() ?: ""
+            failure = "HTTP ${response.code}: ${err.take(200)}"
+        } else {
+            val reader = response.body?.byteStream()?.bufferedReader()
+            if (reader == null) {
+                failure = "响应体为空"
+            } else {
+                reader.use { r ->
+                    while (true) {
+                        val cur = r.readLine() ?: break
+                        if (!cur.startsWith("data:")) continue
+                        val data = cur.removePrefix("data:").trim()
+                        if (data.isEmpty()) continue
+                        val d = handleData(protocol, data, st)
+                        if (d.content.isNotEmpty() || d.reasoning.isNotEmpty()) {
+                            onDelta(d.content, d.reasoning)
+                        }
+                        if (protocol == ApiProtocol.ANTHROPIC_MESSAGES && data.contains("\"message_stop\"")) break
+                    }
+                }
+            }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        failure = e.message ?: "请求失败"
+    } finally {
+        runCatching { response?.close() }
+    }
+
+    val streamed = st.toResult()
+    val empty = streamed.content.isBlank() && streamed.toolCalls.isEmpty()
+    if (failure.isBlank() && empty) {
+        prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "protocolTools", request = "流式无内容，回退非流式 ($model)"), it) }
+        val full = protocolChatOnceWithTools(protocol, baseUrl, apiKey, model, apiMessages, tools, temperature, topP, maxTokens, prefs)
+        return@withContext if (full.error.isBlank()) full else streamed
+    }
+    if (failure.isNotBlank() && empty) {
+        prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolTools", request = "POST $url ($model)", error = failure), it) }
+        return@withContext RawStreamResult(error = failure)
+    }
+    prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "protocolTools", request = "POST $url ($model)", response = "content=${streamed.content.length}, tools=${streamed.toolCalls.size}, finish=${streamed.finishReason}"), it) }
+    streamed
+}

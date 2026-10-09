@@ -351,8 +351,18 @@ suspend fun streamChatCompletion(
     maxTokens: Int,
     thinkingMode: ThinkingMode = ThinkingMode.OFF,
     onDelta: suspend (content: String, reasoning: String) -> Unit,
-    prefs: android.content.SharedPreferences? = null
+    prefs: android.content.SharedPreferences? = null,
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
 ): RawStreamResult = withContext(Dispatchers.IO) {
+    // 非 Chat Completions 协议走 ApiProtocols.kt 的独立实现（含工具映射）；下面这条路一行未改
+    if (protocol != ApiProtocol.CHAT_COMPLETIONS) {
+        return@withContext protocolChatStreamWithTools(
+            protocol = protocol, baseUrl = baseUrl, apiKey = apiKey, model = model,
+            apiMessages = apiMessages, tools = tools,
+            temperature = temperature, topP = topP, maxTokens = maxTokens,
+            onDelta = onDelta, prefs = prefs
+        )
+    }
     val requestUrl = chatCompletionsUrl(baseUrl)
     var response: okhttp3.Response? = null
     var reader: java.io.BufferedReader? = null

@@ -192,6 +192,188 @@ check("Responses output[].type == message", [o.get("type") for o in out] == ["me
 check("Responses 文本 == RFULL", text.strip() == "RFULL", repr(text))
 check("Responses usage.total_tokens > 0", (body.get("usage") or {}).get("total_tokens", 0) > 0)
 
+# ══════════ 5) 工具映射：OpenAI 形状 → Anthropic / Responses ══════════
+
+def split_content(content):
+    """复刻 splitOpenAiContent：把 OpenAI 形状的 content 拆成文本与图片。"""
+    text, images = "", []
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        for p in content:
+            if not isinstance(p, dict):
+                continue
+            if p.get("type") == "text":
+                text += p.get("text") or ""
+            elif p.get("type") == "image_url":
+                url = ((p.get("image_url") or {}).get("url")) or ""
+                i = url.find("base64,")
+                if i >= 0:
+                    media = url[5:url.find(";")] if url.startswith("data:") else "image/jpeg"
+                    images.append((media or "image/jpeg", url[i + 7:]))
+    return text, images
+
+
+def to_anthropic_messages(api_messages):
+    """复刻 toAnthropicMessages：system 抽出、tool_calls→tool_use、连续 tool 结果合并成一条 user 消息。"""
+    system_parts, out, pending = [], [], []
+
+    def flush():
+        nonlocal pending
+        if pending:
+            out.append({"role": "user", "content": pending})
+        pending = []
+
+    for m in api_messages:
+        role = m.get("role")
+        if role == "system":
+            t, _ = split_content(m.get("content"))
+            if t.strip():
+                system_parts.append(t)
+            continue
+        if role == "tool":
+            pending.append({"type": "tool_result", "tool_use_id": m.get("tool_call_id", ""),
+                            "content": split_content(m.get("content"))[0]})
+            continue
+        flush()
+        text, images = split_content(m.get("content"))
+        tcs = m.get("tool_calls")
+        if role == "assistant" and tcs:
+            blocks = []
+            if text:
+                blocks.append({"type": "text", "text": text})
+            for tc in tcs:
+                fn = tc.get("function") or {}
+                try:
+                    parsed = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    parsed = {}
+                blocks.append({"type": "tool_use", "id": tc.get("id", ""),
+                               "name": fn.get("name", ""), "input": parsed})
+            out.append({"role": "assistant", "content": blocks})
+            continue
+        if images:
+            blocks = [{"type": "image", "source": {"type": "base64", "media_type": md, "data": d}}
+                      for md, d in images]
+            if text:
+                blocks.append({"type": "text", "text": text})
+            out.append({"role": role, "content": blocks})
+        else:
+            out.append({"role": role, "content": text})
+    flush()
+    return "\n\n".join(system_parts), out
+
+
+def to_responses_input(api_messages):
+    """复刻 toResponsesInput：system→instructions，tool_calls→function_call，tool 结果→function_call_output。"""
+    instructions, out = [], []
+    for m in api_messages:
+        role = m.get("role")
+        if role == "system":
+            t, _ = split_content(m.get("content"))
+            if t.strip():
+                instructions.append(t)
+            continue
+        if role == "tool":
+            out.append({"type": "function_call_output", "call_id": m.get("tool_call_id", ""),
+                        "output": split_content(m.get("content"))[0]})
+            continue
+        text, images = split_content(m.get("content"))
+        if text or images:
+            parts = []
+            if text:
+                parts.append({"type": "output_text" if role == "assistant" else "input_text", "text": text})
+            for md, d in images:
+                parts.append({"type": "input_image", "image_url": "data:%s;base64,%s" % (md, d)})
+            out.append({"role": role, "content": parts})
+        for tc in (m.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            out.append({"type": "function_call", "call_id": tc.get("id", ""), "name": fn.get("name", ""),
+                        "arguments": fn.get("arguments") or "{}"})
+    return "\n\n".join(instructions), out
+
+
+TOOLS_OAI = [{"type": "function", "function": {
+    "name": "get_weather", "description": "Get weather for a city",
+    "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}]
+
+
+def anthropic_tools(tools):
+    return [{"name": t["function"]["name"], "description": t["function"]["description"],
+             "input_schema": t["function"]["parameters"]} for t in tools]
+
+
+def responses_tools(tools):
+    return [{"type": "function", "name": t["function"]["name"],
+             "description": t["function"]["description"], "parameters": t["function"]["parameters"]}
+            for t in tools]
+
+
+print("5) Anthropic 多轮工具调用（tool_use → tool_result 回填）")
+api_msgs = [
+    {"role": "system", "content": "You are a weather assistant. Use the tools when asked."},
+    {"role": "user", "content": "Weather in Beijing and Shanghai? Call get_weather for each city."},
+]
+system, msgs = to_anthropic_messages(api_msgs)
+check("system 被抽出到独立字段", system.startswith("You are a weather"), repr(system[:32]))
+check("首条 message 是 user 文本", msgs[0]["role"] == "user" and msgs[0]["content"] == api_msgs[1]["content"])
+
+resp = post("/v1/messages", AH, {"model": MODEL, "max_tokens": 256, "tools": anthropic_tools(TOOLS_OAI),
+                                 "system": system, "messages": msgs})
+body = json.loads(resp.read().decode("utf-8"))
+uses = [b for b in (body.get("content") or []) if b.get("type") == "tool_use"]
+check("第一轮返回 tool_use", len(uses) >= 1, str([b.get("name") for b in uses]))
+if uses:
+    check("tool_use.input 是对象而非字符串", isinstance(uses[0].get("input"), dict), str(uses[0].get("input")))
+    check("tool_use.id 非空", bool(uses[0].get("id")), str(uses[0].get("id")))
+    api_msgs.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": u["id"], "type": "function",
+         "function": {"name": u.get("name", ""), "arguments": json.dumps(u.get("input") or {})}} for u in uses]})
+    for u in uses:
+        api_msgs.append({"role": "tool", "tool_call_id": u["id"], "content": "25C sunny"})
+    system2, msgs2 = to_anthropic_messages(api_msgs)
+    tail = msgs2[-1]
+    trs = [b for b in tail.get("content", []) if b.get("type") == "tool_result"]
+    check("连续 tool_result 合并进同一条 user 消息",
+          tail.get("role") == "user" and len(trs) == len(uses),
+          "tool_result x%d / tool_use x%d" % (len(trs), len(uses)))
+    check("tool_use_id 回填与上一轮一致", {b["tool_use_id"] for b in trs} == {u["id"] for u in uses})
+    resp2 = post("/v1/messages", AH, {"model": MODEL, "max_tokens": 256, "tools": anthropic_tools(TOOLS_OAI),
+                                      "system": system2, "messages": msgs2})
+    body2 = json.loads(resp2.read().decode("utf-8"))
+    txt2 = "".join(b.get("text", "") for b in (body2.get("content") or []) if b.get("type") == "text")
+    check("回填后第二轮拿到最终文本", bool(txt2.strip()), repr(txt2[:60]))
+
+print("6) OpenAI Responses 多轮工具调用（function_call → function_call_output）")
+api_msgs2 = [
+    {"role": "system", "content": "You are a weather assistant. Use the tools when asked."},
+    {"role": "user", "content": "Weather in Beijing? Call get_weather."},
+]
+instr, items = to_responses_input(api_msgs2)
+check("instructions 被抽出", instr.startswith("You are a weather"), repr(instr[:32]))
+resp = post("/v1/responses", BEARER, {"model": MODEL, "instructions": instr, "input": items,
+                                      "tools": responses_tools(TOOLS_OAI)})
+body = json.loads(resp.read().decode("utf-8"))
+calls = [o for o in (body.get("output") or []) if o.get("type") == "function_call"]
+check("第一轮返回 function_call", len(calls) >= 1, str([c.get("name") for c in calls]))
+if calls:
+    check("function_call 带 call_id", all(c.get("call_id") for c in calls))
+    api_msgs2.append({"role": "assistant", "content": "", "tool_calls": [
+        {"id": c["call_id"], "type": "function",
+         "function": {"name": c.get("name", ""), "arguments": c.get("arguments") or "{}"}} for c in calls]})
+    for c in calls:
+        api_msgs2.append({"role": "tool", "tool_call_id": c["call_id"], "content": "25C sunny"})
+    instr2, items2 = to_responses_input(api_msgs2)
+    kinds = [(i.get("type") or "message") for i in items2]
+    check("输入同时含 function_call 与 function_call_output",
+          "function_call" in kinds and "function_call_output" in kinds, str(kinds))
+    resp2 = post("/v1/responses", BEARER, {"model": MODEL, "instructions": instr2, "input": items2,
+                                           "tools": responses_tools(TOOLS_OAI)})
+    body2 = json.loads(resp2.read().decode("utf-8"))
+    txt2 = "".join(c.get("text", "") for o in (body2.get("output") or []) if o.get("type") == "message"
+                   for c in (o.get("content") or []) if c.get("type") == "output_text")
+    check("回填后第二轮拿到最终文本", bool(txt2.strip()), repr(txt2[:60]))
+
 print()
 print("==> PASS=%d  FAIL=%d" % (len(PASS), len(FAIL)))
 if FAIL:

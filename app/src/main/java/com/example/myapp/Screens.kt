@@ -779,15 +779,10 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     messagesToSend.map { m -> m.copy(attachments = m.attachments.filterNot { it.isImage }) }
                 } else messagesToSend
 
-                // Agent 引擎：手动联网搜索关闭、会话启用 Agent 模式、且协议为 Chat Completions 时才走
-                // 原生 function-calling 多轮循环。Anthropic Messages / OpenAI Responses 目前只支持普通对话
-                // （工具映射尚未实现），选这两种协议时自动降级，避免拿不到 tool_calls 导致空白气泡。
-                val protocolSupportsAgent = prov.protocol == ApiProtocol.CHAT_COMPLETIONS
-                if (ss.agentModeEnabled && !protocolSupportsAgent && !currentSearchConfig.enabled) {
-                    LogStore.add(LogEntry(level = "WARN", tag = "sendMessage",
-                        request = "协议 ${prov.protocol.label} 暂不支持工具调用，已降级为普通对话"), prefs)
-                }
-                val useAgent = ss.agentModeEnabled && !currentSearchConfig.enabled && protocolSupportsAgent
+                // Agent 引擎：手动联网搜索关闭且会话启用 Agent 模式时，走原生 function-calling 多轮循环。
+                // 三种协议都已支持工具调用（工具定义与 tool_use / function_call 的映射在 ApiProtocols.kt），
+                // 因此这里不再按协议降级。
+                val useAgent = ss.agentModeEnabled && !currentSearchConfig.enabled
 
                 if (useAgent) {
                     LogStore.add(LogEntry(level = "INFO", tag = "sendMessage", request = "使用 Agent 引擎 (appControl=${ss.agentAppControlEnabled}, policy=${ss.agentApprovalPolicy})"), prefs)
@@ -866,7 +861,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             ctx = toolCtx,
                             approvalPolicy = ApprovalPolicy.fromKey(ss.agentApprovalPolicy),
                             maxRounds = ss.agentSearchMaxRounds,
-                            prefs = prefs
+                            prefs = prefs,
+                            protocol = prov.protocol
                         )
                         val engineResult = engine.run(
                             systemPrompt = systemPrompt, history = outboundMessages,
