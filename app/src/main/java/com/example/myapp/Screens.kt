@@ -6253,7 +6253,7 @@ fun SettingsHubDialog(
                     SettingsEntryButton(Icons.Default.Cloud, "API 设置", "管理提供商、模型、API密钥", onOpenApi)
                     SettingsEntryButton(Icons.Default.Tune, "偏好设置", "温度、思考模式、主题、外观", onOpenPrefs)
                     SettingsEntryButton(Icons.Default.Settings, "全局会话设置", "新会话的默认参数：温度、Token、搜索等", onOpenGlobalSessionSettings)
-                    SettingsEntryButton(Icons.Default.Face, "角色预设", "30个内置角色 + 自定义预设，定义 AI 行为风格", onOpenPresetManager)
+                    SettingsEntryButton(Icons.Default.Face, "角色预设", "${builtInRolePresets.size}个内置角色 + 自定义预设，定义 AI 行为风格", onOpenPresetManager)
                     SettingsEntryButton(Icons.Default.Bookmark, "记忆系统", "跨对话记忆，自动注入系统提示词", onOpenMemory)
                     SettingsEntryButton(Icons.Default.Search, "联网搜索配置", "搜索引擎、结果数量", onOpenSearchConfig)
                     SettingsEntryButton(Icons.Default.Refresh, "网页抓取设置", "配置触发词，自动抓取网页内容辅助 AI 回答", onOpenWebFetch)
@@ -7299,7 +7299,7 @@ fun HelpDialog(onDismiss: () -> Unit) {
 
                     HelpSection("基础使用", listOf(
                         "打开侧边栏（左上角菜单）可管理会话，支持搜索、置顶、批量删除",
-                        "点击顶部栏的角色标签可快速切换预设（30个内置角色）",
+                        "点击顶部栏的角色标签可快速切换预设（${builtInRolePresets.size}个内置角色）",
                         "下方模型栏可搜索切换模型，支持跨提供商搜索",
                         "输入框左侧附件按钮可添加图片和文件，图片会以缩略图预览"
                     ))
@@ -7314,7 +7314,7 @@ fun HelpDialog(onDismiss: () -> Unit) {
                     ))
 
                     HelpSection("角色预设", listOf(
-                        "52个内置预设模板：默认、学习类、角色扮演、编程、写作、工具",
+                        "${builtInRolePresets.size}个内置预设模板：默认、学习类、角色扮演、编程、写作、工具",
                         "每个预设模板包含：角色设定、输出要求、禁止事项等结构化字段",
                         "顶部栏显示当前预设名，点击可搜索切换",
                         "在 设置→角色预设 中可添加、编辑、删除自定义预设",

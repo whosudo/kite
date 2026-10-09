@@ -89,6 +89,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -647,7 +648,7 @@ private fun ProtocolSelector(protocol: ApiProtocol, onProtocolChange: (ApiProtoc
         Box {
             OutlinedButton(
                 onClick = { expanded = true },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("protocol-selector"),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Text(
@@ -1018,7 +1019,7 @@ private fun ModelRow(
                         tint = if (meta.pinned) MaterialTheme.colorScheme.primary else mutedColor
                     )
                 }
-                IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(30.dp).testTag("model-edit-$modelName")) {
                     Icon(
                         Icons.Default.Edit, contentDescription = "编辑",
                         modifier = Modifier.size(16.dp), tint = mutedColor
@@ -1030,7 +1031,11 @@ private fun ModelRow(
                         modifier = Modifier.size(16.dp), tint = mutedColor
                     )
                 }
-                Switch(checked = meta.enabled, onCheckedChange = onToggleEnabled)
+                Switch(
+                    checked = meta.enabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag("model-enabled-$modelName")
+                )
             }
         }
     }
@@ -1098,10 +1103,12 @@ private fun ModelEditDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
 
-                CheckRow("支持图片", supportsVision) { supportsVision = it }
-                CheckRow("推理模型", supportsReasoning) { supportsReasoning = it }
-                CheckRow("启用（出现在模型选择器）", enabled) { enabled = it }
-                CheckRow("置顶", pinned) { pinned = it }
+                // 注意：tag 是最后一个参数，因此这里必须用命名参数传 onCheckedChange，
+                // 否则尾随 lambda 语法不成立（Kotlin 只允许最后一个「函数类型」参数吃尾随 lambda）。
+                CheckRow("支持图片", supportsVision, onCheckedChange = { supportsVision = it }, tag = "check-vision")
+                CheckRow("推理模型", supportsReasoning, onCheckedChange = { supportsReasoning = it }, tag = "check-reasoning")
+                CheckRow("启用（出现在模型选择器）", enabled, onCheckedChange = { enabled = it }, tag = "check-enabled")
+                CheckRow("置顶", pinned, onCheckedChange = { pinned = it }, tag = "check-pinned")
 
                 OutlinedButton(
                     onClick = {
@@ -1155,12 +1162,12 @@ private fun ModelEditDialog(
 }
 
 @Composable
-private fun CheckRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+private fun CheckRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, tag: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Checkbox(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            modifier = Modifier.size(20.dp),
+            modifier = Modifier.size(20.dp).testTag(tag),
             colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
         )
         Spacer(Modifier.width(8.dp))
