@@ -8,6 +8,7 @@ import com.example.myapp.agent.RiskLevel
 import com.example.myapp.agent.Tool
 import com.example.myapp.agent.ToolContext
 import com.example.myapp.agent.ToolRegistry
+import com.example.myapp.ui.settings.SettingsDrawer
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Build
@@ -542,7 +543,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     }.also { sessions.add(it) }
 
     val displayProvider = providers.getOrElse(providerIndex) { providers.firstOrNull() ?: ApiProvider("未配置", "") }
-    val displayModel = displayProvider.models.getOrElse(modelIndex) { "" }
+    val displayModelRaw = displayProvider.models.getOrElse(modelIndex) { "" }
+    val displayModel = displayProvider.metaOf(displayModelRaw).title(displayModelRaw)
 
     // ── 持久化（委托给 ViewModel + PrefsRepository）──
 
@@ -599,6 +601,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         if (model.isBlank()) {
             Toast.makeText(context, "请先在设置中配置模型", Toast.LENGTH_SHORT).show()
             return
+        }
+        // 提前告知：模型被登记为「不支持图片」时本条图片不会发出（能力未登记则一律放行，不误伤）
+        val pendingMeta = prov.metaOf(model)
+        if (attachedFiles.any { it.isImage } && pendingMeta.isKnown() && !pendingMeta.supportsVision) {
+            Toast.makeText(context, "当前模型未标注支持图片，本条消息的图片将不会发送", Toast.LENGTH_LONG).show()
         }
 
         val sessionId = activeSessionId
@@ -762,9 +769,25 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 val limitedMessages = if (contextLimit > 0) filteredMessages.takeLast(contextLimit) else filteredMessages
                 val messagesToSend = limitedMessages +
                     chatMessages.last().copy(content = userMessageContent)
+                // 能力校验：模型已登记且明确不支持图片时剔除图片附件后按纯文本发送；能力未登记一律放行
+                val modelMeta = prov.metaOf(model)
+                val visionBlocked = !modelMeta.supportsVision && modelMeta.isKnown() &&
+                    messagesToSend.any { m -> m.attachments.any { it.isImage } }
+                val outboundMessages = if (visionBlocked) {
+                    LogStore.add(LogEntry(level = "WARN", tag = "sendMessage",
+                        request = "模型 $model 未标注支持图片，已剔除图片附件"), prefs)
+                    messagesToSend.map { m -> m.copy(attachments = m.attachments.filterNot { it.isImage }) }
+                } else messagesToSend
 
-                // Agent 引擎：手动联网搜索关闭且会话启用 Agent 模式时，走原生 function-calling 多轮循环
-                val useAgent = ss.agentModeEnabled && !currentSearchConfig.enabled
+                // Agent 引擎：手动联网搜索关闭、会话启用 Agent 模式、且协议为 Chat Completions 时才走
+                // 原生 function-calling 多轮循环。Anthropic Messages / OpenAI Responses 目前只支持普通对话
+                // （工具映射尚未实现），选这两种协议时自动降级，避免拿不到 tool_calls 导致空白气泡。
+                val protocolSupportsAgent = prov.protocol == ApiProtocol.CHAT_COMPLETIONS
+                if (ss.agentModeEnabled && !protocolSupportsAgent && !currentSearchConfig.enabled) {
+                    LogStore.add(LogEntry(level = "WARN", tag = "sendMessage",
+                        request = "协议 ${prov.protocol.label} 暂不支持工具调用，已降级为普通对话"), prefs)
+                }
+                val useAgent = ss.agentModeEnabled && !currentSearchConfig.enabled && protocolSupportsAgent
 
                 if (useAgent) {
                     LogStore.add(LogEntry(level = "INFO", tag = "sendMessage", request = "使用 Agent 引擎 (appControl=${ss.agentAppControlEnabled}, policy=${ss.agentApprovalPolicy})"), prefs)
@@ -846,8 +869,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             prefs = prefs
                         )
                         val engineResult = engine.run(
-                            systemPrompt = systemPrompt, history = messagesToSend,
-                            temperature = temperature, topP = topP, maxTokens = maxTokens,
+                            systemPrompt = systemPrompt, history = outboundMessages,
+                            temperature = temperature, topP = topP, maxTokens = prov.clampMaxTokens(model, maxTokens),
                             thinkingMode = thinkingMode,
                             onEvent = onEvent, confirm = confirm
                         )
@@ -881,12 +904,13 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     baseUrl = prov.baseUrl,
                     apiKey = prov.apiKey,
                     model = model,
-                    messages = messagesToSend,
+                    messages = outboundMessages,
                     systemPrompt = systemPrompt,
                     temperature = temperature,
                     topP = topP,
                     thinkingMode = thinkingMode,
-                    maxTokens = maxTokens,
+                    maxTokens = prov.clampMaxTokens(model, maxTokens),
+                    protocol = prov.protocol,
                     onChunk = { content, reasoning ->
                         val s = sessions.find { it.id == sessionId } ?: return@streamChat
                         val last = s.messages.lastOrNull()
@@ -1071,7 +1095,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     messages = messagesToSend, systemPrompt = systemPrompt,
                     temperature = ss.temperature, topP = ss.topP,
                     thinkingMode = session.thinkingMode,
-                    maxTokens = ss.maxTokens,
+                    maxTokens = prov.clampMaxTokens(model, ss.maxTokens),
+                    protocol = prov.protocol,
                     onChunk = { content, reasoning ->
                         val s = sessions.find { it.id == sessionId } ?: return@streamChat
                         val last = s.messages.lastOrNull()
@@ -5283,521 +5308,6 @@ private fun formatTimeAgo(timestamp: Long): String {
 }
 
 // ═══════════════════════════════════════════════════
-//  设置抽屉（API 提供商管理）
-// ═══════════════════════════════════════════════════
-
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
-@Composable
-fun SettingsDrawer(
-    providers: List<ApiProvider>,
-    providerIndex: Int,
-    modelIndex: Int,
-    onProviderIndexChange: (Int) -> Unit,
-    onModelIndexChange: (Int) -> Unit,
-    onUpdateProvider: (Int, ApiProvider) -> Unit,
-    onAddProvider: () -> Unit,
-    onDeleteProvider: (Int) -> Unit,
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val provider = providers.getOrElse(providerIndex) { providers.firstOrNull() ?: ApiProvider("", "") }
-
-    var editName by remember(providerIndex) { mutableStateOf(provider.name) }
-    var editBaseUrl by remember(providerIndex) { mutableStateOf(provider.baseUrl) }
-    var editApiKey by remember(providerIndex) { mutableStateOf(provider.apiKey) }
-    var showApiKey by remember { mutableStateOf(false) }
-    var editModels by remember(providerIndex) { mutableStateOf(provider.models.joinToString(", ")) }
-
-    var isFetching by remember { mutableStateOf(false) }
-    var isTesting by remember { mutableStateOf(false) }
-    var testResults by remember { mutableStateOf<List<TestResult>>(emptyList()) }
-    var testingJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var selectedTestModels by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    var modelSearchQuery by remember { mutableStateOf("") }
-    var selectedTab by remember { mutableStateOf(0) }
-
-    fun syncToProvider() {
-        val models = editModels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        onUpdateProvider(providerIndex, provider.copy(name = editName, baseUrl = editBaseUrl, apiKey = editApiKey, models = models))
-    }
-
-    val modelList = editModels.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-    val filteredModels = if (modelSearchQuery.isEmpty()) modelList else modelList.filter { it.contains(modelSearchQuery, ignoreCase = true) }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Top bar
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Cloud, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Text("API 设置", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            IconButton(onClick = onClose) { Icon(Icons.Default.Close, "关闭") }
-        }
-
-        // Provider chips
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            Text("提供商", fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-            Spacer(Modifier.height(8.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                providers.forEachIndexed { index, p ->
-                    val selected = index == providerIndex
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clickable { onProviderIndexChange(index) }
-                    ) {
-                        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text(p.name.ifEmpty { "未命名" }, fontSize = 12.sp,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
-                    modifier = Modifier.clickable { onAddProvider() }
-                ) {
-                    Icon(Icons.Default.Add, "添加", modifier = Modifier.padding(8.dp).size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        Divider()
-
-        // Tabs
-        ScrollableTabRow(
-            selectedTabIndex = selectedTab,
-            modifier = Modifier.fillMaxWidth(),
-            edgePadding = 16.dp,
-            divider = {}
-        ) {
-            listOf("基本配置", "模型管理").forEachIndexed { index, title ->
-                Tab(
-                    selected = selectedTab == index,
-                    onClick = { selectedTab = index },
-                    text = { Text(title, fontSize = 13.sp,
-                        fontWeight = if (selectedTab == index) FontWeight.SemiBold else FontWeight.Normal) },
-                    selectedContentColor = MaterialTheme.colorScheme.primary,
-                    unselectedContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                )
-            }
-        }
-
-        // Tab content
-        when (selectedTab) {
-            0 -> {
-                Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Info, null,
-                                    modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(6.dp))
-                                Text("连接信息", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            OutlinedTextField(
-                                value = editName, onValueChange = { editName = it },
-                                label = { Text("名称") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = editBaseUrl, onValueChange = { editBaseUrl = it },
-                                label = { Text("Base URL") },
-                                placeholder = { Text("https://api.example.com") },
-                                modifier = Modifier.fillMaxWidth(), singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = editApiKey, onValueChange = { editApiKey = it },
-                                label = { Text("API Key") },
-                                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                                visualTransformation = if (showApiKey) VisualTransformation.None
-                                else PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = { showApiKey = !showApiKey },
-                                        modifier = Modifier.size(32.dp)) {
-                                        Icon(
-                                            if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = null, modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                syncToProvider()
-                                Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.Save, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("保存设置", fontSize = 13.sp)
-                        }
-                        if (providers.size > 1) {
-                            OutlinedButton(
-                                onClick = { onDeleteProvider(providerIndex) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444))
-                            ) {
-                                Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp),
-                                    tint = Color(0xFFEF4444))
-                                Spacer(Modifier.width(6.dp))
-                                Text("删除此提供商", fontSize = 13.sp)
-                            }
-                        }
-                    }
-                }
-            }
-            1 -> {
-                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                    // Search bar
-                    OutlinedTextField(
-                        value = modelSearchQuery,
-                        onValueChange = { modelSearchQuery = it },
-                        placeholder = { Text("搜索模型...", fontSize = 13.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = TextFieldDefaults.outlinedTextFieldColors(
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                        ),
-                        trailingIcon = if (modelSearchQuery.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { modelSearchQuery = "" }) {
-                                    Icon(Icons.Default.Clear, null, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                        } else null
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-
-                    // Action buttons
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = {
-                                if (editBaseUrl.isBlank() || editApiKey.isBlank()) {
-                                    Toast.makeText(context, "请先填写 Base URL 和 API Key", Toast.LENGTH_SHORT).show()
-                                    return@FilledTonalButton
-                                }
-                                syncToProvider()
-                                isFetching = true
-                                scope.launch {
-                                    val result = fetchModels(editBaseUrl, editApiKey)
-                                    isFetching = false
-                                    result.onSuccess { models ->
-                                        editModels = models.distinct().joinToString(", ")
-                                        syncToProvider()
-                                        Toast.makeText(context, "获取到 ${models.size} 个模型", Toast.LENGTH_SHORT).show()
-                                    }.onFailure { e ->
-                                        Toast.makeText(context, e.message, Toast.LENGTH_LONG).show()
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            enabled = !isFetching,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            if (isFetching) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Cloud, null, modifier = Modifier.size(16.dp))
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            Text("获取模型", fontSize = 12.sp)
-                        }
-                        FilledTonalButton(
-                            onClick = {
-                                if (editBaseUrl.isBlank() || editApiKey.isBlank()) {
-                                    Toast.makeText(context, "请先填写 Base URL 和 API Key", Toast.LENGTH_SHORT).show()
-                                    return@FilledTonalButton
-                                }
-                                if (selectedTestModels.isEmpty()) {
-                                    Toast.makeText(context, "请先选择要测试的模型", Toast.LENGTH_SHORT).show()
-                                    return@FilledTonalButton
-                                }
-                                syncToProvider()
-                                isTesting = true
-                                testResults = emptyList()
-                                testingJob = scope.launch {
-                                    val toTest = selectedTestModels.sorted()
-                                        .filter { it < modelList.size }
-                                        .map { modelList[it] }
-                                    val semaphore = kotlinx.coroutines.sync.Semaphore(5)
-                                    val jobs = toTest.map { name ->
-                                        launch {
-                                            semaphore.acquire()
-                                            try {
-                                                val r = testModel(editBaseUrl, editApiKey, name)
-                                                testResults = testResults + r
-                                            } finally {
-                                                semaphore.release()
-                                            }
-                                        }
-                                    }
-                                    jobs.forEach { it.join() }
-                                    isTesting = false
-                                    testingJob = null
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            enabled = !isTesting && selectedTestModels.isNotEmpty(),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            if (isTesting) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
-                            }
-                            Spacer(Modifier.width(4.dp))
-                            Text("测试(${selectedTestModels.size})", fontSize = 12.sp)
-                        }
-                    }
-
-                    if (isTesting) {
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = {
-                                testingJob?.cancel()
-                                isTesting = false
-                                testingJob = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
-                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f))
-                        ) {
-                            Icon(Icons.Default.Close, null, modifier = Modifier.size(14.dp), tint = Color(0xFFEF4444))
-                            Spacer(Modifier.width(4.dp))
-                            Text("停止测试", fontSize = 12.sp, color = Color(0xFFEF4444))
-                        }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    // Model count + 全选/反选
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("共 ${modelList.size} 个模型", fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-                        if (filteredModels.size < modelList.size) {
-                            Text(" · 筛选 ${filteredModels.size} 个", fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(
-                            onClick = {
-                                val visibleIdx = filteredModels.mapNotNull { name ->
-                                    modelList.indexOf(name).takeIf { it >= 0 }
-                                }.toSet()
-                                selectedTestModels = selectedTestModels + visibleIdx
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) { Text("全选", fontSize = 11.sp) }
-                        TextButton(
-                            onClick = {
-                                val visibleIdx = filteredModels.mapNotNull { name ->
-                                    modelList.indexOf(name).takeIf { it >= 0 }
-                                }.toSet()
-                                selectedTestModels = (selectedTestModels - visibleIdx) +
-                                    (visibleIdx - selectedTestModels)
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) { Text("反选", fontSize = 11.sp) }
-                    }
-
-                    // 测试统计摘要
-                    if (testResults.isNotEmpty()) {
-                        val passCount = testResults.count { it.success }
-                        val avgLatency = testResults.filter { it.success }
-                            .map { it.latencyMs }.average().takeIf { !it.isNaN() }?.toLong() ?: 0L
-                        val failedModels = testResults.filter { !it.success }.map { it.model }
-                        Spacer(Modifier.height(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 10.dp, end = 4.dp)
-                            ) {
-                                Text(
-                                    "成功 $passCount/${testResults.size}" +
-                                        (if (passCount > 0) " · 平均 ${avgLatency}ms" else ""),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                    modifier = Modifier.weight(1f).padding(vertical = 6.dp)
-                                )
-                                if (failedModels.isNotEmpty() && !isTesting) {
-                                    TextButton(
-                                        onClick = {
-                                            isTesting = true
-                                            testResults = testResults.filter { it.success }
-                                            testingJob = scope.launch {
-                                                val semaphore = kotlinx.coroutines.sync.Semaphore(5)
-                                                val jobs = failedModels.map { name ->
-                                                    launch {
-                                                        semaphore.acquire()
-                                                        try {
-                                                            val r = testModel(editBaseUrl, editApiKey, name)
-                                                            testResults = testResults + r
-                                                        } finally {
-                                                            semaphore.release()
-                                                        }
-                                                    }
-                                                }
-                                                jobs.forEach { it.join() }
-                                                isTesting = false
-                                                testingJob = null
-                                            }
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                    ) { Text("重试失败(${failedModels.size})", fontSize = 11.sp,
-                                        color = Color(0xFFEF4444)) }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-
-                    // Virtual model list
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (filteredModels.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("暂无模型\n点击「获取模型」从 API 拉取", fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                                    textAlign = TextAlign.Center)
-                            }
-                        } else {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                itemsIndexed(filteredModels) { _, modelName ->
-                                    val modelIdx = modelList.indexOf(modelName)
-                                    if (modelIdx < 0) return@itemsIndexed
-                                    val isSelectedForTest = modelIdx in selectedTestModels
-                                    val isChatModel = modelIdx == modelIndex
-                                    val testResult = testResults.find { it.model == modelName }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = when {
-                                            testResult?.success == true -> Color(0xFF10B981).copy(alpha = 0.08f)
-                                            testResult?.success == false -> Color(0xFFEF4444).copy(alpha = 0.08f)
-                                            isChatModel -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                                            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                                        },
-                                        border = when {
-                                            isChatModel -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                                            isSelectedForTest -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
-                                            else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onModelIndexChange(modelIdx)
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                                .fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Checkbox(
-                                                checked = isSelectedForTest || isChatModel,
-                                                onCheckedChange = {
-                                                    selectedTestModels = if (isSelectedForTest || isChatModel)
-                                                        selectedTestModels - modelIdx
-                                                    else selectedTestModels + modelIdx
-                                                    if (!isChatModel && !isSelectedForTest) {
-                                                        // When selecting a new model for test, also set as chat model
-                                                        onModelIndexChange(modelIdx)
-                                                    }
-                                                },
-                                                modifier = Modifier.size(20.dp),
-                                                colors = CheckboxDefaults.colors(
-                                                    checkedColor = MaterialTheme.colorScheme.primary
-                                                )
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(modelName, fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = if (isChatModel) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.onSurface)
-                                                if (isChatModel) {
-                                                    Text("当前使用", fontSize = 10.sp,
-                                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
-                                                }
-                                            }
-                                            if (testResult != null) {
-                                                Spacer(Modifier.width(6.dp))
-                                                Column(horizontalAlignment = Alignment.End) {
-                                                    Text(if (testResult.success) "✓ 通过 ${testResult.latencyMs}ms" else "✗ 失败",
-                                                        fontSize = 11.sp,
-                                                        color = if (testResult.success) Color(0xFF10B981)
-                                                        else Color(0xFFEF4444),
-                                                        fontWeight = FontWeight.SemiBold)
-                                                    Text(testResult.message, fontSize = 9.sp,
-                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                }
-                                            }
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(
-                                                if (isChatModel) Icons.Default.Check
-                                                else Icons.Default.KeyboardArrowRight,
-                                                null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = if (isChatModel) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-// ═══════════════════════════════════════════════════
 //  外观设置弹窗
 // ═══════════════════════════════════════════════════
 
@@ -6800,14 +6310,17 @@ fun ModelSearchDialog(
     var search by remember { mutableStateOf("") }
     var selectedProviderIdx by remember { mutableStateOf(currentProviderIndex) }
     val displayProvider = providers.getOrElse(selectedProviderIdx) { providers.first() }
-    val filteredModels = remember(displayProvider.models, search) {
-        displayProvider.models.filter { it.contains(search, ignoreCase = true) }
+    // 只列出启用的模型（置顶在前）。用 (原始下标, 模型id) 承载，避免过滤后下标错位选错模型
+    val filteredModels = remember(displayProvider.models, displayProvider.modelMeta, search) {
+        displayProvider.selectableModelIndices()
+            .filter { it.second.contains(search, ignoreCase = true) }
     }
     val globalResults = remember(providers, search) {
         if (search.isBlank()) emptyList()
         else providers.flatMapIndexed { pIdx, p ->
-            p.models.filter { it.contains(search, ignoreCase = true) }
-                .map { Triple(pIdx, p.models.indexOf(it), it) }
+            p.selectableModelIndices()
+                .filter { it.second.contains(search, ignoreCase = true) }
+                .map { Triple(pIdx, it.first, it.second) }
         }
     }
 
@@ -6860,15 +6373,31 @@ fun ModelSearchDialog(
                     item { Text(displayProvider.name, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                    items(filteredModels) { model ->
-                        val mIdx = displayProvider.models.indexOf(model)
+                    items(filteredModels) { (mIdx, model) ->
                         val isSel = selectedProviderIdx == currentProviderIndex && mIdx == currentModelIndex
+                        val meta = displayProvider.metaOf(model)
+                        val info = buildString {
+                            if (meta.displayName.isNotBlank() && meta.displayName != model) append(model)
+                            if (meta.contextWindow > 0) {
+                                if (isNotEmpty()) append(" · ")
+                                append(compactContextLabel(meta.contextWindow))
+                            }
+                            if (meta.supportsVision) { if (isNotEmpty()) append(" · "); append("视觉") }
+                            if (meta.supportsReasoning) { if (isNotEmpty()) append(" · "); append("推理") }
+                        }
                         Row(modifier = Modifier.fillMaxWidth().clickable { onSelect(selectedProviderIdx, mIdx); onDismiss() }
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             if (isSel) { Icon(Icons.Default.Check, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(8.dp)) }
-                            Text(model, fontSize = 14.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(meta.title(model), fontSize = 14.sp, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                if (info.isNotEmpty()) {
+                                    Text(info, fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
                         }
                     }
                 }

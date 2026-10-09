@@ -3,8 +3,10 @@ package com.example.myapp.agent
 import com.example.myapp.ApiProvider
 import com.example.myapp.PresetTemplate
 import com.example.myapp.ThinkingMode
+import com.example.myapp.compactContextLabel
 import com.example.myapp.getAllRolePresets
 import com.example.myapp.loadCustomPresets
+import com.example.myapp.metaOf
 import com.example.myapp.saveCustomPresets
 import com.example.myapp.testModel
 import com.example.myapp.themePresets
@@ -262,7 +264,9 @@ class SetAccentColorTool : Tool {
 /** 列出供应商与模型。 */
 class ListProvidersTool : Tool {
     override val name = "list_providers_and_models"
-    override val description = "列出所有已配置的 API 供应商及其模型，并标出当前选中的供应商与模型。"
+    override val description = "列出所有已配置的 API 供应商及其模型，标出当前选中的供应商与模型，" +
+        "并附上协议、上下文窗口、是否支持图片/推理、是否已停用等标记。"
+
     override val risk = RiskLevel.READ
     override val group = ToolGroup.MODEL
     override val parameters = mapOf("type" to "object", "properties" to emptyMap<String, Any>())
@@ -273,8 +277,22 @@ class ListProvidersTool : Tool {
         val mIdx = ctx.vm.modelIndexState.value
         if (provs.isEmpty()) return ToolResult("尚未配置任何供应商。", true, "无供应商")
         val txt = provs.mapIndexed { i, p ->
-            val models = p.models.mapIndexed { j, m -> if (i == pIdx && j == mIdx) "【$m】" else m }.joinToString(", ")
-            "[$i] ${p.name} (${p.baseUrl}) 模型: $models"
+            val models = p.models.mapIndexed { j, m ->
+                val meta = p.metaOf(m)
+                val title = if (meta.displayName.isNotBlank()) "${meta.displayName}($m)" else m
+                val flags = buildString {
+                    if (!meta.enabled) append("停用")
+                    if (meta.contextWindow > 0) {
+                        if (isNotEmpty()) append("/")
+                        append(compactContextLabel(meta.contextWindow))
+                    }
+                    if (meta.supportsVision) { if (isNotEmpty()) append("/"); append("视觉") }
+                    if (meta.supportsReasoning) { if (isNotEmpty()) append("/"); append("推理") }
+                }
+                val decorated = if (flags.isNotEmpty()) "$title[$flags]" else title
+                if (i == pIdx && j == mIdx) "【$decorated】" else decorated
+            }.joinToString(", ")
+            "[$i] ${p.name} (${p.baseUrl}) 协议: ${p.protocol.label} 模型: $models"
         }.joinToString("\n")
         val cur = provs.getOrNull(pIdx)?.let { "${it.name} / ${it.models.getOrNull(mIdx) ?: "?"}" } ?: "无"
         return ToolResult("当前选中：$cur\n\n供应商列表：\n$txt", true, "列出 ${provs.size} 个供应商")
@@ -302,7 +320,7 @@ class TestModelTool : Tool {
             ?: return ToolResult("供应商序号 $pIdx 不存在。", false, "无供应商")
         val model = args.str("model") ?: prov.models.getOrNull(ctx.vm.modelIndexState.value) ?: prov.models.firstOrNull() ?: ""
         if (model.isEmpty()) return ToolResult("该供应商没有可测试的模型。", false, "无模型")
-        val r = testModel(prov.baseUrl, prov.apiKey, model)
+        val r = testModel(prov.baseUrl, prov.apiKey, model, prov.protocol)
         val status = if (r.success) "✅ 可用" else "❌ 不可用"
         return ToolResult("$status ${prov.name}/$model：${r.message}（${r.latencyMs}ms）", r.success, "$status $model")
     }

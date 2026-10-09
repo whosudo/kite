@@ -4,6 +4,7 @@ import com.google.gson.Gson
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -65,8 +66,29 @@ suspend fun streamChat(
     onChunk: (content: String, reasoning: String) -> Unit,
     onToolCalls: ((List<ToolCall>) -> Unit)? = null,
     onError: (String) -> Unit,
-    prefs: android.content.SharedPreferences? = null
+    prefs: android.content.SharedPreferences? = null,
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
 ): AgentStreamResult = withContext(Dispatchers.IO) {
+    // 非 Chat Completions 协议走 ApiProtocols.kt 的独立实现；下面这条路一行未改，保证老行为不回归
+    if (protocol != ApiProtocol.CHAT_COMPLETIONS) {
+        val r = protocolChatStream(
+            protocol = protocol, baseUrl = baseUrl, apiKey = apiKey, model = model,
+            messages = messages, systemPrompt = systemPrompt, temperature = temperature,
+            topP = topP, maxTokens = maxTokens,
+            onDelta = { c, rs -> if (c.isNotEmpty() || rs.isNotEmpty()) onChunk(c, rs) },
+            prefs = prefs
+        )
+        if (r.error.isNotBlank() && r.content.isEmpty()) onError(r.error)
+        return@withContext AgentStreamResult(
+            content = r.content,
+            toolCalls = r.toolCalls,
+            error = r.error,
+            promptTokens = r.promptTokens,
+            completionTokens = r.completionTokens,
+            totalTokens = r.totalTokens,
+            finishReason = r.finishReason
+        )
+    }
     var response: okhttp3.Response? = null
     var reader: java.io.BufferedReader? = null
     val requestUrl = chatCompletionsUrl(baseUrl)
@@ -740,12 +762,13 @@ suspend fun agentChat(
 
 suspend fun fetchModels(
     baseUrl: String,
-    apiKey: String
-): Result<List<String>> = withContext(Dispatchers.IO) {
+    apiKey: String,
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
     try {
         val request = Request.Builder()
             .url(modelsUrl(baseUrl))
-            .header("Authorization", "Bearer $apiKey")
+            .withProtocolAuth(protocol, apiKey)
             .get()
             .build()
 
@@ -753,14 +776,19 @@ suspend fun fetchModels(
 
         if (!response.isSuccessful) {
             val errorBody = response.body?.string() ?: "Unknown error"
+            response.close()
             return@withContext Result.failure(Exception("API 错误 (${response.code}): $errorBody"))
         }
 
         val body = response.body?.string() ?: ""
-        val modelsResponse = gson.fromJson(body, ModelsResponse::class.java)
-        val models = modelsResponse.data?.map { it.id }?.sorted() ?: emptyList()
-
         response.close()
+        // 保留厂商给出的 display_name / 上下文窗口等附加字段，供导入时自动补全元数据
+        val modelsResponse = gson.fromJson(body, ModelsResponse::class.java)
+        val models = modelsResponse.data
+            ?.filter { it.id.isNotBlank() }
+            ?.sortedBy { it.id }
+            ?: emptyList()
+
         Result.success(models)
     } catch (e: Exception) {
         Result.failure(Exception("获取模型失败: ${e.message}"))
@@ -772,9 +800,29 @@ suspend fun fetchModels(
 suspend fun testModel(
     baseUrl: String,
     apiKey: String,
-    model: String
+    model: String,
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
 ): TestResult = withContext(Dispatchers.IO) {
     val startTime = System.currentTimeMillis()
+
+    // 非 Chat Completions 协议用该协议原生的最小请求探测连通性；
+    // 加 20s 上限，避免点了「测试」按钮后长时间无响应。
+    if (protocol != ApiProtocol.CHAT_COMPLETIONS) {
+        val r = withTimeoutOrNull(20_000L) {
+            protocolChatOnce(
+                protocol = protocol, baseUrl = baseUrl, apiKey = apiKey, model = model,
+                messages = listOf(ChatMessage(role = "user", content = "Hi")),
+                systemPrompt = "", temperature = 1f, topP = 1f, maxTokens = 16
+            )
+        }
+        val elapsed = System.currentTimeMillis() - startTime
+        return@withContext when {
+            r == null -> TestResult(model, false, "超时 (>20s)", elapsed)
+            r.error.isBlank() -> TestResult(model, true, "可用", elapsed)
+            else -> TestResult(model, false, r.error.take(120), elapsed)
+        }
+    }
+
     try {
         val testClient = httpClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)

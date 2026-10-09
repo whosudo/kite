@@ -5,7 +5,24 @@ import com.google.gson.annotations.SerializedName
 // ═══════════════════════ OpenAI 格式 ═══════════════════════
 
 data class ModelsResponse(val data: List<ModelInfo>?)
-data class ModelInfo(val id: String)
+
+/**
+ * /models 返回的单个模型。
+ * 除 id 外各家还会附带一些可选字段：显示名（display_name）与上下文窗口（字段名不统一，取常见的两种）。
+ * 缺省即未知，调用方据此决定是否自动补全元数据。
+ */
+data class ModelInfo(
+    val id: String,
+    @SerializedName("display_name")
+    val displayName: String? = null,
+    @SerializedName("context_length")
+    val contextLength: Int? = null,
+    @SerializedName("max_context_length")
+    val maxContextLength: Int? = null
+) {
+    /** 厂商自报的上下文窗口；都没有则为 null。 */
+    val reportedContextWindow: Int? get() = contextLength ?: maxContextLength
+}
 data class StreamChunk(val choices: List<StreamChoice>?, val usage: Usage? = null)
 data class StreamChoice(
     val delta: StreamDelta?,

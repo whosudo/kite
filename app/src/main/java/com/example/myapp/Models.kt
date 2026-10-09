@@ -19,12 +19,88 @@ enum class ThinkingMode(val label: String) {
 
 // ═══════════════════════ API 提供商 ═══════════════════════
 
+/** 供应商使用的线协议。[endpointTail] 会接在归一化后的 API 根之后（见 ApiService 的 apiRoot）。 */
+enum class ApiProtocol(val label: String, val endpointTail: String, val hint: String) {
+    CHAT_COMPLETIONS("OpenAI Chat Completions", "/chat/completions", "最通用，绝大多数厂商与中转都支持"),
+    ANTHROPIC_MESSAGES("Anthropic Messages", "/messages", "Anthropic 原生协议，工具调用为 tool_use / tool_result"),
+    OPENAI_RESPONSES("OpenAI Responses", "/responses", "OpenAI 新版接口，部分厂商与中转支持")
+}
+
+/**
+ * 单个模型的元数据。
+ *
+ * 采用「旁挂 map」而不是把 [ApiProvider.models] 改成结构化列表，原因有二：
+ * 1. 旧数据零迁移风险——老 JSON 里没有这个字段，Gson 会走默认值；
+ * 2. `models` 在全项目有 22 处既有引用（模型选择、切换、Agent 工具等），改成结构体会连带动一片。
+ *
+ * 数值一律以 0 表示「未知」；未知就**不拦截、不限制**，避免把能力判断错成"不支持"。
+ */
+data class ModelMeta(
+    val displayName: String = "",
+    val contextWindow: Int = 0,
+    val maxOutputTokens: Int = 0,
+    val supportsVision: Boolean = false,
+    val supportsReasoning: Boolean = false,
+    val enabled: Boolean = true,
+    val pinned: Boolean = false
+) {
+    /** 列表标题：优先显示名，回退模型 id。 */
+    fun title(id: String): String = displayName.ifBlank { id }
+
+    /** 是否登记过规格（用于区分"未知"与"已知为零"）。 */
+    fun isKnown(): Boolean = contextWindow > 0 || maxOutputTokens > 0 || supportsVision || supportsReasoning
+}
+
 data class ApiProvider(
     val name: String,
     val baseUrl: String,
     val apiKey: String = "",
-    val models: List<String> = emptyList()
+    val models: List<String> = emptyList(),
+    /** 模型 id → 元数据。键缺失即未知。 */
+    val modelMeta: Map<String, ModelMeta> = emptyMap(),
+    val protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
 )
+
+/** 取某模型的元数据；未登记则返回默认值（全部未知 / 启用）。 */
+fun ApiProvider.metaOf(model: String): ModelMeta = modelMeta[model] ?: ModelMeta()
+
+/** 写入/更新某模型的元数据；等于默认值则删除该键，保持存储精简。 */
+fun ApiProvider.withMeta(model: String, meta: ModelMeta): ApiProvider {
+    val next = modelMeta.toMutableMap()
+    if (meta == ModelMeta()) next.remove(model) else next[model] = meta
+    return copy(modelMeta = next)
+}
+
+/**
+ * 供 UI 使用的「可选用模型」列表：元素为 (在 [ApiProvider.models] 中的原始下标, 模型 id)。
+ *
+ * 返回下标而非位置，是为了让 `modelIndex` 始终保持「原始 models 下标」的既有语义——
+ * 过滤掉禁用模型后位置会错位，用下标就不会点错模型。置顶项排在最前，其余保持原顺序。
+ */
+fun ApiProvider.selectableModelIndices(): List<Pair<Int, String>> =
+    models.withIndex()
+        .filter { metaOf(it.value).enabled }
+        .sortedWith(
+            compareByDescending<IndexedValue<String>> { metaOf(it.value).pinned }
+                .thenBy { it.index }
+        )
+        .map { it.index to it.value }
+
+/** 可参与对话的模型 id（仅启用的），置顶优先。 */
+fun ApiProvider.selectableModels(): List<String> = selectableModelIndices().map { it.second }
+
+/** 按模型登记的上下文窗口收敛 max_tokens，避免对输出上限较小的模型发超限值被服务端拒绝。 */
+fun ApiProvider.clampMaxTokens(model: String, requested: Int): Int {
+    val cap = metaOf(model).maxOutputTokens
+    return if (cap > 0 && requested > cap) cap else requested
+}
+
+/** 上下文窗口的紧凑标签：1024 进制，>=1M 显示 1M，否则显示 NK；0 表示未知返回空串。 */
+fun compactContextLabel(tokens: Int): String = when {
+    tokens <= 0 -> ""
+    tokens >= 1_048_576 -> "${tokens / 1_048_576}M"
+    else -> "${tokens / 1024}K"
+}
 
 // ═══════════════════════ 聊天消息 ═══════════════════════
 
