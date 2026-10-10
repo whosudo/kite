@@ -594,7 +594,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         val modIdx = loadSelectedModelIndex(prefs)
         val model = prov.models.getOrElse(modIdx) { "" }
 
-        if (prov.apiKey.isBlank()) {
+        if (!prov.hasAnyKey()) {
             Toast.makeText(context, "请先在设置中配置 API Key", Toast.LENGTH_SHORT).show()
             return
         }
@@ -856,13 +856,12 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             applyAppConfig = { newCfg -> onAppConfigChange(newCfg); saveAppConfig(prefs, newCfg) }
                         )
                         val engine = AgentEngine(
-                            baseUrl = prov.baseUrl, apiKey = prov.apiKey, model = model,
+                            provider = prov, model = model,
                             tools = ToolRegistry.buildTools(ss.agentAppControlEnabled, appConfig.memoryEnabled),
                             ctx = toolCtx,
                             approvalPolicy = ApprovalPolicy.fromKey(ss.agentApprovalPolicy),
                             maxRounds = ss.agentSearchMaxRounds,
-                            prefs = prefs,
-                            protocol = prov.protocol
+                            prefs = prefs
                         )
                         val engineResult = engine.run(
                             systemPrompt = systemPrompt, history = outboundMessages,
@@ -896,9 +895,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         }
                     }
                 } else {
-                val streamResult = streamChat(
-                    baseUrl = prov.baseUrl,
-                    apiKey = prov.apiKey,
+                val streamResult = streamChatWithRotation(
+                    provider = prov,
                     model = model,
                     messages = outboundMessages,
                     systemPrompt = systemPrompt,
@@ -906,9 +904,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     topP = topP,
                     thinkingMode = thinkingMode,
                     maxTokens = prov.clampMaxTokens(model, maxTokens),
-                    protocol = prov.protocol,
                     onChunk = { content, reasoning ->
-                        val s = sessions.find { it.id == sessionId } ?: return@streamChat
+                        val s = sessions.find { it.id == sessionId } ?: return@streamChatWithRotation
                         val last = s.messages.lastOrNull()
                         if (last != null && last.role == "assistant") {
                             val idx = s.messages.lastIndex
@@ -987,7 +984,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 if (lastAi != null && lastAi.content.isNotBlank()) {
                     val questions = generateQuestions(
                         baseUrl = prov.baseUrl,
-                        apiKey = prov.apiKey,
+                        apiKey = prov.pickKey(),
                         model = model,
                         aiResponse = lastAi.content,
                         previousUserMessage = textInput,
@@ -1006,7 +1003,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 if (userMsgs.size == 1 && aiMsgs.size == 1) {
                     val generated = generateTitle(
                         baseUrl = prov.baseUrl,
-                        apiKey = prov.apiKey,
+                        apiKey = prov.pickKey(),
                         model = model,
                         userMessage = userMsgs.first().content,
                         aiResponse = aiMsgs.first().content
@@ -1029,7 +1026,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             val sys = "你是记忆提炼器。从对话中找出【值得长期记住的用户事实】（偏好、身份、目标、长期项目、稳定习惯等），忽略一次性/临时信息。" +
                                 "只输出 JSON 字符串数组，如 [\"喜欢简洁回答\"]；没有则输出 []。每条不超过 40 字，不要与已知记忆重复。"
                             val usr = "已知记忆：${existing.ifBlank { "（无）" }}\n\n【用户】$lastUser\n【AI】${lastAi.take(1500)}\n\n提炼："
-                            val raw = chatOnce(prov.baseUrl, prov.apiKey, model, sys, usr, 0.2f, 300)
+                            val raw = chatOnce(prov.baseUrl, prov.pickKey(), model, sys, usr, 0.2f, 300)
                             var added = 0
                             for (fact in parseMemoryArray(raw)) { if (addMemory(prefs, fact) != null) added++ }
                             if (added > 0) LogStore.add(LogEntry(level = "INFO", tag = "memoryCapture", response = "自动新增 $added 条记忆"), prefs)
@@ -1064,7 +1061,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             try {
                 val prov = providers.getOrElse(providerIndex) { providers.firstOrNull() ?: return@launch }
                 val model = prov.models.getOrElse(modelIndex) { "" }
-                if (model.isEmpty() || prov.apiKey.isBlank()) return@launch
+                if (model.isEmpty() || !prov.hasAnyKey()) return@launch
 
                 val chatMessages = session.messages.take(lastAiIndex - 1)
                 var systemPrompt = ""
@@ -1086,15 +1083,14 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 val messagesToSend = chatMessages.filter { it.role != "status" } + userMsg
 
                 val ss = session.sessionSettings
-                streamChat(
-                    baseUrl = prov.baseUrl, apiKey = prov.apiKey, model = model,
+                streamChatWithRotation(
+                    provider = prov, model = model,
                     messages = messagesToSend, systemPrompt = systemPrompt,
                     temperature = ss.temperature, topP = ss.topP,
                     thinkingMode = session.thinkingMode,
                     maxTokens = prov.clampMaxTokens(model, ss.maxTokens),
-                    protocol = prov.protocol,
                     onChunk = { content, reasoning ->
-                        val s = sessions.find { it.id == sessionId } ?: return@streamChat
+                        val s = sessions.find { it.id == sessionId } ?: return@streamChatWithRotation
                         val last = s.messages.lastOrNull()
                         if (last != null && last.role == "assistant") {
                             val idx = s.messages.lastIndex
@@ -2058,14 +2054,14 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     }
                 }
 
-                // API Key 警告
-                if (displayProvider.apiKey.isBlank()) {
+                // API Key 警告（多密钥：任意一条非空即视为已配置）
+                if (!displayProvider.hasAnyKey()) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "⚠️ API Key 未配置，点击菜单 → 设置图标",
+                            text = "⚠️ 未配置 API Key，请到 菜单 → 设置 → API 设置 → 密钥 添加",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
@@ -2141,9 +2137,9 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                                     scope.launch {
                                                         val prov = providers.getOrElse(providerIndex) { providers.firstOrNull() }
                                                         val model = prov?.models?.getOrElse(modelIndex) { "" } ?: ""
-                                                        if (prov != null && model.isNotEmpty() && prov.apiKey.isNotBlank()) {
+                                                        if (prov != null && model.isNotEmpty() && prov.hasAnyKey()) {
                                                             val questions = generateQuestions(
-                                                                baseUrl = prov.baseUrl, apiKey = prov.apiKey,
+                                                                baseUrl = prov.baseUrl, apiKey = prov.pickKey(),
                                                                 model = model, aiResponse = msg.content,
                                                                 previousUserMessage = prevUser.content,
                                                                 conversationMessages = activeSession.messages.toList(),

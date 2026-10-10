@@ -86,7 +86,9 @@ suspend fun streamChat(
             promptTokens = r.promptTokens,
             completionTokens = r.completionTokens,
             totalTokens = r.totalTokens,
-            finishReason = r.finishReason
+            finishReason = r.finishReason,
+            httpCode = r.httpCode,
+            retryAfterSec = r.retryAfterSec
         )
     }
     var response: okhttp3.Response? = null
@@ -167,7 +169,11 @@ suspend fun streamChat(
             val errMsg = "HTTP ${resp.code}"
             prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "streamChat", request = reqSummary, response = "HTTP ${resp.code}\n$errorBody", error = errMsg), it) }
             onError("API 错误 (${resp.code}): $errorBody")
-            return@withContext AgentStreamResult(error = errMsg)
+            return@withContext AgentStreamResult(
+                error = errMsg,
+                httpCode = resp.code,
+                retryAfterSec = resp.header("Retry-After")?.trim()?.toIntOrNull()
+            )
         }
 
         val responseBody = response?.body ?: run {
@@ -405,7 +411,11 @@ suspend fun streamChatCompletion(
         if (!resp.isSuccessful) {
             val errorBody = resp.body?.string() ?: "Unknown error"
             prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "agentStream", request = reqSummary, response = "HTTP ${resp.code}\n$errorBody", error = "HTTP ${resp.code}"), it) }
-            return@withContext RawStreamResult(error = "API 错误 (${resp.code}): $errorBody")
+            return@withContext RawStreamResult(
+                error = "API 错误 (${resp.code}): $errorBody",
+                httpCode = resp.code,
+                retryAfterSec = resp.header("Retry-After")?.trim()?.toIntOrNull()
+            )
         }
         val responseBody = resp.body ?: return@withContext RawStreamResult(error = "响应体为空")
         reader = responseBody.charStream().buffered()
@@ -770,11 +780,17 @@ suspend fun agentChat(
 
 // ─── 获取可用模型列表 ────────────────────────────
 
-suspend fun fetchModels(
+/**
+ * 拉模型列表，并**保留 HTTP 状态码**（供密钥轮换判定：401 判失效、429 冷却、5xx 换 key 重试）。
+ *
+ * 兼容旧签名见下面的 [fetchModels]——那层薄包装只为不打扰既有调用点与测试。
+ */
+suspend fun fetchModelsAttempt(
     baseUrl: String,
     apiKey: String,
     protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
-): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
+): KeyAttempt<List<ModelInfo>> = withContext(Dispatchers.IO) {
+    val started = System.currentTimeMillis()
     try {
         val request = Request.Builder()
             .url(modelsUrl(baseUrl))
@@ -782,26 +798,81 @@ suspend fun fetchModels(
             .get()
             .build()
 
-        val response = httpClient.newCall(request).execute()
-
-        if (!response.isSuccessful) {
-            val errorBody = response.body?.string() ?: "Unknown error"
-            response.close()
-            return@withContext Result.failure(Exception("API 错误 (${response.code}): $errorBody"))
+        httpClient.newCall(request).execute().use { response ->
+            val latency = System.currentTimeMillis() - started
+            if (!response.isSuccessful) {
+                val errorBody = try { response.body?.string() ?: "" } catch (_: Exception) { "" }
+                return@withContext KeyAttempt(
+                    null, false, response.code,
+                    "API 错误 (${response.code}): ${errorBody.take(200)}",
+                    latency,
+                    retryAfterSec = response.header("Retry-After")?.trim()?.toIntOrNull()
+                )
+            }
+            val body = try { response.body?.string() ?: "" } catch (_: Exception) { "" }
+            // 保留厂商给出的 display_name / 上下文窗口等附加字段，供导入时自动补全元数据
+            val models = try {
+                gson.fromJson(body, ModelsResponse::class.java)?.data
+                    ?.filter { it.id.isNotBlank() }
+                    ?.sortedBy { it.id }
+                    ?: emptyList()
+            } catch (_: Exception) { emptyList() }
+            KeyAttempt(models, true, response.code, "", latency)
         }
-
-        val body = response.body?.string() ?: ""
-        response.close()
-        // 保留厂商给出的 display_name / 上下文窗口等附加字段，供导入时自动补全元数据
-        val modelsResponse = gson.fromJson(body, ModelsResponse::class.java)
-        val models = modelsResponse.data
-            ?.filter { it.id.isNotBlank() }
-            ?.sortedBy { it.id }
-            ?: emptyList()
-
-        Result.success(models)
     } catch (e: Exception) {
-        Result.failure(Exception("获取模型失败: ${e.message}"))
+        KeyAttempt(null, false, 0, "获取模型失败: ${e.message}", System.currentTimeMillis() - started)
+    }
+}
+
+suspend fun fetchModels(
+    baseUrl: String,
+    apiKey: String,
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+): Result<List<ModelInfo>> {
+    val a = fetchModelsAttempt(baseUrl, apiKey, protocol)
+    return if (a.success) Result.success(a.payload ?: emptyList())
+    else Result.failure(Exception(a.error))
+}
+
+// ─── 单个 API Key 的体检（密钥状态监测用）────────
+
+/**
+ * 用一个密钥请求 `/models`，用于密钥状态体检。
+ *
+ * 只做一次轻量 GET：能列出模型即视为该密钥可用。重点是拿到**明确的 HTTP 状态码**——
+ * 401/403 表示鉴权失败、429 表示限流、5xx 表示服务端问题，这三类在 [KeyRotationPolicy] 里
+ * 有完全不同的处置方式，所以不能只回一个布尔值。
+ */
+suspend fun testApiKey(
+    baseUrl: String,
+    apiKey: String,
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+): KeyAttempt<Int> = withContext(Dispatchers.IO) {
+    val start = System.currentTimeMillis()
+    try {
+        val request = Request.Builder()
+            .url(modelsUrl(baseUrl))
+            .withProtocolAuth(protocol, apiKey)
+            .get()
+            .build()
+        httpClient.newCall(request).execute().use { resp ->
+            val latency = System.currentTimeMillis() - start
+            val body = try { resp.body?.string() ?: "" } catch (_: Exception) { "" }
+            if (!resp.isSuccessful) {
+                return@withContext KeyAttempt(
+                    null, false, resp.code,
+                    "HTTP ${resp.code}: ${body.take(160)}",
+                    latency,
+                    retryAfterSec = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                )
+            }
+            val count = try {
+                gson.fromJson(body, ModelsResponse::class.java)?.data?.size ?: 0
+            } catch (_: Exception) { 0 }
+            KeyAttempt(count, true, resp.code, "", latency)
+        }
+    } catch (e: Exception) {
+        KeyAttempt(null, false, 0, e.message ?: "请求失败", System.currentTimeMillis() - start)
     }
 }
 

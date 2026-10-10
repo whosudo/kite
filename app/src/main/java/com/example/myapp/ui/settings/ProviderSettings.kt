@@ -11,6 +11,7 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +27,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,7 +45,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -64,6 +66,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -71,6 +74,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -78,16 +85,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -98,15 +110,30 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.myapp.ApiKeyEntry
 import com.example.myapp.ApiProtocol
 import com.example.myapp.ApiProvider
+import com.example.myapp.KeyRotationPolicy
+import com.example.myapp.KeyStat
+import com.example.myapp.KeyStats
+import com.example.myapp.KeyStatus
+import com.example.myapp.KeyStrategy
 import com.example.myapp.ModelInfo
 import com.example.myapp.ModelMeta
 import com.example.myapp.TestResult
+import com.example.myapp.effectiveKeys
+import com.example.myapp.KeyAttempt
 import com.example.myapp.fetchModels
+import com.example.myapp.fetchModelsAttempt
+import com.example.myapp.hasAnyKey
 import com.example.myapp.metaOf
+import com.example.myapp.newKeyId
+import com.example.myapp.pickKey
 import com.example.myapp.specFor
+import com.example.myapp.testApiKey
 import com.example.myapp.testModel
+import com.example.myapp.withKeys
+import com.example.myapp.withKeyRotation
 import com.example.myapp.withMeta
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -120,13 +147,37 @@ import kotlinx.coroutines.sync.Semaphore
 //  因此调用方只需补 import（com.example.myapp.ui.settings.SettingsDrawer）。
 //
 //  **今后新增供应商相关 UI 请改这里**，不要再往 Screens.kt 里加。
+//
+//  结构：3 个 tab ——「基本配置」/「模型管理」/「密钥」。
+//  模型与密钥一律**即时落库**（走 onUpdateProvider），只有基本配置那 3 个字段
+//  要按「保存设置」。
 // ═══════════════════════════════════════════════════
 
 private val SuccessGreen = Color(0xFF10B981)
 private val DangerRed = Color(0xFFEF4444)
+private val CoolingAmber = Color(0xFFF59E0B)
+private val UnknownGray = Color(0xFF9CA3AF)
 
 /** 测试并发上限，与抽取前保持一致。 */
 private const val TEST_CONCURRENCY = 5
+
+/** 懒体检间隔：距上次体检超过这个时长，进入「密钥」tab 时静默重测一次。 */
+private const val KEY_CHECK_INTERVAL_MS = 30 * 60 * 1000L
+
+/** 模型列表的筛选维度。 */
+private enum class ModelFilter(val label: String, val key: String) {
+    ALL("全部", "all"),
+    ENABLED("已启用", "enabled"),
+    DISABLED("已停用", "disabled"),
+    NO_META("无元数据", "nometa")
+}
+
+/** 模型列表的排序维度。 */
+private enum class ModelSort(val label: String, val key: String) {
+    PINNED("置顶优先", "pinned"),
+    NAME("名称", "name"),
+    CONTEXT("上下文窗口", "context")
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -145,12 +196,18 @@ fun SettingsDrawer(
     val scope = rememberCoroutineScope()
     val provider = providers.getOrElse(providerIndex) { providers.firstOrNull() ?: ApiProvider("", "") }
 
-    // ── 基础配置：仅这 4 个字段在「保存设置」时落库 ──
+    // 撤销 / 批量这类**异步**操作必须读「当前最新」的 provider：
+    // 回调里捕获的 provider 是本次组合的快照，若直接用它，撤销时会把
+    // 这期间发生的其他改动（比如又删了一个模型）整体覆盖掉。
+    val latestProvider = rememberUpdatedState(provider)
+
+    var selectedTab by remember { mutableStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    // ── 基础配置：仅这 3 个字段在「保存设置」时落库 ──
     var editName by remember(providerIndex) { mutableStateOf(provider.name) }
     var editBaseUrl by remember(providerIndex) { mutableStateOf(provider.baseUrl) }
-    var editApiKey by remember(providerIndex) { mutableStateOf(provider.apiKey) }
     var editProtocol by remember(providerIndex) { mutableStateOf(provider.protocol) }
-    var showApiKey by remember { mutableStateOf(false) }
 
     // ── 模型管理：模型与元数据一律即时落库，不走「保存设置」 ──
     val modelList = provider.models
@@ -161,14 +218,31 @@ fun SettingsDrawer(
     var testingJob by remember { mutableStateOf<Job?>(null) }
     var selectedTestModels by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingModel by remember { mutableStateOf<String?>(null) }
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectMode by remember { mutableStateOf(false) }
+    var modelFilter by remember { mutableStateOf(ModelFilter.ALL) }
+    var modelSort by remember { mutableStateOf(ModelSort.PINNED) }
+    var pendingDeleteModel by remember { mutableStateOf<String?>(null) }
+    var pendingBatchDelete by remember { mutableStateOf(false) }
+
+    // ── 密钥：状态存 KeyStats（独立落盘），界面靠 keyTick 手动触发刷新 ──
+    val keyEntries = provider.effectiveKeys()
+    var keyTesting by remember { mutableStateOf(false) }
+    var keyProgress by remember { mutableStateOf(0 to 0) }
+    var keyTick by remember { mutableStateOf(0) }
+    var keyTestJob by remember { mutableStateOf<Job?>(null) }
+    var editingKey by remember { mutableStateOf<ApiKeyEntry?>(null) }
+    var addingKey by remember { mutableStateOf(false) }
+    // 新增密钥的 id 必须**在打开弹窗时生成一次**：若写成 `ApiKeyEntry(id = newKeyId())`
+    // 直接传进弹窗，每次重组都会换一个新 id，弹窗里的 remember(id) 就会把已输入的内容清掉。
+    var addingKeyId by remember { mutableStateOf("") }
+    var pendingDeleteKey by remember { mutableStateOf<ApiKeyEntry?>(null) }
 
     /**
      * 保存基础信息。
      *
-     * 关键点：只 copy 这 4 个字段，[ApiProvider.models] 与 [ApiProvider.modelMeta]
-     * 原样继承自 provider，因此**不会**冲掉刚刚导入或编辑过的模型；
-     * 也绝不再做 `editModels.split(",")` 那种把文本框解析回模型的旧逻辑。
+     * 关键点：只 copy 这 3 个字段，[ApiProvider.models]、[ApiProvider.modelMeta]、
+     * [ApiProvider.keys] / [ApiProvider.apiKey] 全部原样继承自 provider，因此**不会**
+     * 冲掉刚刚导入或编辑过的模型，也不会把多密钥的镜像字段写坏。
      */
     fun saveBaseInfo() {
         onUpdateProvider(
@@ -176,7 +250,6 @@ fun SettingsDrawer(
             provider.copy(
                 name = editName,
                 baseUrl = editBaseUrl,
-                apiKey = editApiKey,
                 protocol = editProtocol
             )
         )
@@ -186,16 +259,75 @@ fun SettingsDrawer(
         onUpdateProvider(providerIndex, provider.withMeta(model, meta))
     }
 
-    fun removeModel(model: String) {
+    /** 从当前生效的密钥列表出发写回（避免 `keys` 为空时把旧单密钥挤掉）。 */
+    fun applyKeys(next: List<ApiKeyEntry>) {
+        onUpdateProvider(providerIndex, latestProvider.value.withKeys(next))
+    }
+
+    /** 恢复一批「(原始下标, 模型 id)」及其元数据，用于 Snackbar 撤销。 */
+    fun restoreModels(entries: List<Pair<Int, String>>, metas: Map<String, ModelMeta>) {
+        val cur = latestProvider.value
+        val next = cur.models.toMutableList()
+        entries.sortedBy { it.first }.forEach { (idx, model) ->
+            if (model !in next) next.add(idx.coerceIn(0, next.size), model)
+        }
+        var nextMeta = cur.modelMeta
+        metas.forEach { (k, v) -> if (v != ModelMeta()) nextMeta = nextMeta + (k to v) }
+        onUpdateProvider(providerIndex, cur.copy(models = next, modelMeta = nextMeta))
+    }
+
+    /** 删除一个模型（含元数据），并给出带「撤销」的 Snackbar。 */
+    fun removeModelWithUndo(model: String) {
+        val before = latestProvider.value
+        val displayName = before.metaOf(model).title(model)
+        val index = before.models.indexOf(model)
+        if (index < 0) return
+        val meta = before.modelMeta[model]
         onUpdateProvider(
             providerIndex,
-            provider.copy(
-                models = provider.models.filter { it != model },
-                modelMeta = provider.modelMeta - model
+            before.copy(
+                models = before.models.filter { it != model },
+                modelMeta = before.modelMeta - model
             )
         )
         selectedTestModels = selectedTestModels - model
         if (editingModel == model) editingModel = null
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "已删除 $displayName",
+                actionLabel = "撤销",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                restoreModels(listOf(index to model), if (meta != null) mapOf(model to meta) else emptyMap())
+            }
+        }
+    }
+
+    /** 批量删除（同样可撤销）。 */
+    fun removeModelsWithUndo(models: List<String>) {
+        val before = latestProvider.value
+        val entries = models.mapNotNull { m -> before.models.indexOf(m).takeIf { it >= 0 }?.let { it to m } }
+        if (entries.isEmpty()) return
+        val metas = entries.mapNotNull { (_, m) -> before.modelMeta[m]?.let { m to it } }.toMap()
+        val removed = entries.map { it.second }.toSet()
+        onUpdateProvider(
+            providerIndex,
+            before.copy(
+                models = before.models.filter { it !in removed },
+                modelMeta = before.modelMeta.filterKeys { it !in removed }
+            )
+        )
+        selectedTestModels = selectedTestModels - removed
+        if (editingModel in removed) editingModel = null
+        scope.launch {
+            val result = snackbarHostState.showSnackbar(
+                message = "已删除 ${entries.size} 个模型",
+                actionLabel = "撤销",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) restoreModels(entries, metas)
+        }
     }
 
     /**
@@ -230,8 +362,13 @@ fun SettingsDrawer(
         Toast.makeText(context, "新增 $added 个，已保留 $keptCount 个原有配置", Toast.LENGTH_SHORT).show()
     }
 
+    /** 模型连通性测试（并发 [TEST_CONCURRENCY]；每条都走密钥轮换，坏 key 会自动换下一条）。 */
     fun startTesting(targets: List<String>) {
         if (targets.isEmpty()) return
+        if (!provider.hasAnyKey()) {
+            Toast.makeText(context, "请先添加 API Key", Toast.LENGTH_SHORT).show()
+            return
+        }
         isTesting = true
         testingJob = scope.launch {
             val semaphore = Semaphore(TEST_CONCURRENCY)
@@ -239,8 +376,20 @@ fun SettingsDrawer(
                 launch {
                     semaphore.acquire()
                     try {
-                        val result = testModel(editBaseUrl, editApiKey, name, editProtocol)
-                        testResults = testResults + result
+                        // testModel 只回 success/message（没有状态码），所以失败一律按"瞬时故障"处理：
+                        // 换下一条 key 重试，但不会把 key 判成永久失效（那是密钥页「测试全部」的职责）。
+                        val attempt = withKeyRotation(provider) { key ->
+                            val started = System.currentTimeMillis()
+                            val r = testModel(editBaseUrl, key, name, editProtocol)
+                            KeyAttempt(
+                                payload = r,
+                                success = r.success,
+                                httpCode = if (r.success) 200 else 0,
+                                error = if (r.success) "" else r.message,
+                                latencyMs = if (r.latencyMs > 0) r.latencyMs else System.currentTimeMillis() - started
+                            )
+                        }
+                        testResults = testResults + (attempt.payload ?: TestResult(name, false, attempt.error))
                     } finally {
                         semaphore.release()
                     }
@@ -252,186 +401,439 @@ fun SettingsDrawer(
         }
     }
 
-    val filteredModels = if (modelSearchQuery.isEmpty()) modelList
-    else modelList.filter { it.contains(modelSearchQuery, ignoreCase = true) }
+    /**
+     * 密钥体检。逐个串行跑（避免一次开太多连接），每条结果都按
+     * [KeyRotationPolicy.onChecked] 落进 [KeyStats]。
+     *
+     * @param silent 懒体检：不弹提示、不阻塞任何 UI。
+     */
+    fun testKeys(targets: List<ApiKeyEntry>, silent: Boolean) {
+        if (targets.isEmpty() || keyTesting) return
+        keyTesting = true
+        keyProgress = 0 to targets.size
+        keyTestJob = scope.launch {
+            var ok = 0
+            var done = 0
+            for (entry in targets) {
+                val attempt = testApiKey(provider.baseUrl, entry.key, provider.protocol)
+                KeyStats.put(
+                    entry.id,
+                    KeyRotationPolicy.onChecked(
+                        KeyStats.of(entry.id), attempt.success, attempt.error,
+                        attempt.latencyMs, System.currentTimeMillis(),
+                        httpCode = attempt.httpCode
+                    )
+                )
+                if (attempt.success) ok++
+                done++
+                keyProgress = done to targets.size
+                // KeyStats 不是 Compose 状态，改完手动触发一次重组
+                keyTick++
+            }
+            keyTesting = false
+            keyTestJob = null
+            if (!silent) {
+                snackbarHostState.showSnackbar("测试完成：$ok/${targets.size} 个可用")
+            }
+        }
+    }
 
     // 勾选集合按模型 id 保存；过滤掉已被删除的 id，避免索引错位导致测错模型。
     val activeTestSelection = selectedTestModels.filter { it in modelList }.toSet()
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ProviderTopBar(onClose = onClose)
-
-        ProviderChips(
-            providers = providers,
-            providerIndex = providerIndex,
-            onProviderIndexChange = onProviderIndexChange,
-            onAddProvider = onAddProvider
-        )
-
-        Spacer(Modifier.height(12.dp))
-        Divider()
-
-        ScrollableTabRow(
-            selectedTabIndex = selectedTab,
-            modifier = Modifier.fillMaxWidth(),
-            edgePadding = 16.dp,
-            divider = {}
-        ) {
-            listOf("基本配置", "模型管理").forEachIndexed { index, title ->
-                Tab(
-                    selected = selectedTab == index,
-                    onClick = { selectedTab = index },
-                    text = {
-                        Text(
-                            title, fontSize = 13.sp,
-                            fontWeight = if (selectedTab == index) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    },
-                    selectedContentColor = MaterialTheme.colorScheme.primary,
-                    unselectedContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                )
+    val visibleModels = modelList.filter { model ->
+        (modelSearchQuery.isBlank() || model.contains(modelSearchQuery.trim(), ignoreCase = true)) &&
+            when (modelFilter) {
+                ModelFilter.ALL -> true
+                ModelFilter.ENABLED -> provider.metaOf(model).enabled
+                ModelFilter.DISABLED -> !provider.metaOf(model).enabled
+                ModelFilter.NO_META -> !provider.metaOf(model).isKnown()
             }
-        }
+    }
+    val sortedModels = when (modelSort) {
+        ModelSort.PINNED -> visibleModels.sortedByDescending { if (provider.metaOf(it).pinned) 1 else 0 }
+        ModelSort.NAME -> visibleModels.sortedBy { it.lowercase() }
+        ModelSort.CONTEXT -> visibleModels.sortedByDescending { provider.metaOf(it).contextWindow }
+    }
 
-        when (selectedTab) {
-            0 -> BasicConfigTab(
-                editName = editName,
-                onNameChange = { editName = it },
-                editBaseUrl = editBaseUrl,
-                onBaseUrlChange = { editBaseUrl = it },
-                editApiKey = editApiKey,
-                onApiKeyChange = { editApiKey = it },
-                showApiKey = showApiKey,
-                onToggleApiKeyVisible = { showApiKey = !showApiKey },
-                editProtocol = editProtocol,
-                onProtocolChange = { editProtocol = it },
-                canDelete = providers.size > 1,
-                onSave = {
-                    saveBaseInfo()
-                    Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
-                },
-                onDelete = { onDeleteProvider(providerIndex) }
+    // 按「当前使用 / 已启用 / 已停用」分组。组标题带数量，避免与行内的
+    // 「已停用」徽章撞成同名节点（文案精确匹配的测试会因此变成多节点）。
+    val currentModelName = modelList.getOrNull(modelIndex)?.takeIf { provider.metaOf(it).enabled }
+    val modelGroups = mutableListOf<Pair<String, List<String>>>()
+    if (currentModelName != null && currentModelName in sortedModels) {
+        modelGroups.add("当前使用" to listOf(currentModelName))
+    }
+    val enabledGroup = sortedModels.filter { it != currentModelName && provider.metaOf(it).enabled }
+    if (enabledGroup.isNotEmpty()) modelGroups.add("已启用" to enabledGroup)
+    val disabledGroup = sortedModels.filter { !provider.metaOf(it).enabled }
+    if (disabledGroup.isNotEmpty()) modelGroups.add("已停用" to disabledGroup)
+
+    // 基本配置 tab 的密钥摘要
+    val keySummary = if (!provider.hasAnyKey()) {
+        "未配置密钥"
+    } else {
+        val stats = keyEntries.map { KeyStats.of(it.id) }
+        val usable = stats.count { KeyRotationPolicy.isUsable(it, System.currentTimeMillis()) }
+        "已配置 ${stats.size} 个密钥 · $usable 个可用"
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            ProviderTopBar(onClose = onClose)
+
+            ProviderChips(
+                providers = providers,
+                providerIndex = providerIndex,
+                onProviderIndexChange = onProviderIndexChange,
+                onAddProvider = onAddProvider
             )
 
-            1 -> Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                ModelSearchField(query = modelSearchQuery, onQueryChange = { modelSearchQuery = it })
+            Spacer(Modifier.height(12.dp))
+            Divider()
 
-                Spacer(Modifier.height(8.dp))
-
-                ModelActionBar(
-                    isFetching = isFetching,
-                    isTesting = isTesting,
-                    selectedCount = activeTestSelection.size,
-                    onFetch = {
-                        if (editBaseUrl.isBlank() || editApiKey.isBlank()) {
-                            Toast.makeText(context, "请先填写 Base URL 和 API Key", Toast.LENGTH_SHORT).show()
-                        } else {
-                            isFetching = true
-                            scope.launch {
-                                val result = fetchModels(editBaseUrl, editApiKey, editProtocol)
-                                isFetching = false
-                                result
-                                    .onSuccess { infos -> mergeFetchedModels(infos) }
-                                    .onFailure { e ->
-                                        Toast.makeText(
-                                            context,
-                                            e.message ?: "获取模型失败",
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                            }
-                        }
-                    },
-                    onTest = {
-                        if (editBaseUrl.isBlank() || editApiKey.isBlank()) {
-                            Toast.makeText(context, "请先填写 Base URL 和 API Key", Toast.LENGTH_SHORT).show()
-                        } else if (activeTestSelection.isEmpty()) {
-                            Toast.makeText(context, "请先选择要测试的模型", Toast.LENGTH_SHORT).show()
-                        } else {
-                            testResults = emptyList()
-                            startTesting(modelList.filter { it in activeTestSelection })
-                        }
-                    },
-                    onStop = {
-                        testingJob?.cancel()
-                        isTesting = false
-                        testingJob = null
-                    }
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                ModelListHeader(
-                    totalCount = modelList.size,
-                    filteredCount = filteredModels.size,
-                    onSelectAll = { selectedTestModels = activeTestSelection + filteredModels },
-                    onInvertSelection = {
-                        val visible = filteredModels.toSet()
-                        selectedTestModels = (activeTestSelection - visible) + (visible - activeTestSelection)
-                    }
-                )
-
-                TestSummaryBar(
-                    testResults = testResults,
-                    isTesting = isTesting,
-                    onRetryFailed = { failed ->
-                        testResults = testResults.filter { it.success }
-                        startTesting(failed)
-                    }
-                )
-
-                Spacer(Modifier.height(6.dp))
-
-                Box(modifier = Modifier.weight(1f)) {
-                    if (filteredModels.isEmpty()) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            ScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                modifier = Modifier.fillMaxWidth(),
+                edgePadding = 16.dp,
+                divider = {}
+            ) {
+                listOf("基本配置", "模型管理", "密钥").forEachIndexed { index, title ->
+                    Tab(
+                        selected = selectedTab == index,
+                        onClick = { selectedTab = index },
+                        modifier = Modifier.testTag("tab-$index"),
+                        text = {
                             Text(
-                                "暂无模型\n点击「获取模型」从 API 拉取", fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                                textAlign = TextAlign.Center
+                                title, fontSize = 13.sp,
+                                fontWeight = if (selectedTab == index) FontWeight.SemiBold else FontWeight.Normal
                             )
+                        },
+                        selectedContentColor = MaterialTheme.colorScheme.primary,
+                        unselectedContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    )
+                }
+            }
+
+            when (selectedTab) {
+                0 -> BasicConfigTab(
+                    editName = editName,
+                    onNameChange = { editName = it },
+                    editBaseUrl = editBaseUrl,
+                    onBaseUrlChange = { editBaseUrl = it },
+                    editProtocol = editProtocol,
+                    onProtocolChange = { editProtocol = it },
+                    keySummary = keySummary,
+                    onManageKeys = { selectedTab = 2 },
+                    canDelete = providers.size > 1,
+                    onSave = {
+                        saveBaseInfo()
+                        Toast.makeText(context, "已保存", Toast.LENGTH_SHORT).show()
+                    },
+                    onDelete = { onDeleteProvider(providerIndex) }
+                )
+
+                1 -> Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    Spacer(Modifier.height(10.dp))
+
+                    if (selectMode) {
+                        // 多选模式：顶部换成「已选 N 项 / 全选 / 取消」
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "已选 ${activeTestSelection.size} 项",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("model-selected-count")
+                            )
+                            Spacer(Modifier.weight(1f))
+                            TextButton(
+                                onClick = { selectedTestModels = activeTestSelection + visibleModels },
+                                modifier = Modifier.testTag("model-select-all"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("全选", fontSize = 12.sp) }
+                            TextButton(
+                                onClick = {
+                                    selectMode = false
+                                    selectedTestModels = emptySet()
+                                },
+                                modifier = Modifier.testTag("model-select-cancel"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("取消", fontSize = 12.sp) }
                         }
                     } else {
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            itemsIndexed(filteredModels, key = { _, name -> name }) { _, modelName ->
-                                val modelIdx = modelList.indexOf(modelName)
-                                ModelRow(
-                                    modelName = modelName,
-                                    meta = provider.metaOf(modelName),
-                                    testResult = testResults.find { it.model == modelName },
-                                    checkedForTest = modelName in activeTestSelection,
-                                    isChatModel = modelIdx == modelIndex,
-                                    onToggleTest = {
-                                        val isSelectedForTest = modelName in activeTestSelection
-                                        if (isSelectedForTest) {
-                                            selectedTestModels = activeTestSelection - modelName
-                                        } else {
-                                            selectedTestModels = activeTestSelection + modelName
-                                            // 抽取前的行为：首次勾选测试时顺带把该模型设为当前模型；停用的模型不抢。
-                                            if (modelIdx >= 0 && modelIdx != modelIndex &&
-                                                provider.metaOf(modelName).enabled
-                                            ) {
-                                                onModelIndexChange(modelIdx)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                ModelSearchField(query = modelSearchQuery, onQueryChange = { modelSearchQuery = it })
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    if (editBaseUrl.isBlank() || !provider.hasAnyKey()) {
+                                        Toast.makeText(context, "请先填写 Base URL 和 API Key", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        isFetching = true
+                                        scope.launch {
+                                            // 走密钥轮换：第一条 key 若是坏的（401/429/5xx），自动换下一条重试。
+                                            // 只用 pickKey() 会固定在第一条"看起来可用"的 key 上失败——实测踩过：
+                                            // 「坏 key 在前、好 key 在后」时点获取模型一直 401，一个模型都拉不到。
+                                            val attempt = withKeyRotation(provider) { key ->
+                                                fetchModelsAttempt(editBaseUrl, key, editProtocol)
+                                            }
+                                            isFetching = false
+                                            val infos = attempt.payload
+                                            if (attempt.success && infos != null) {
+                                                mergeFetchedModels(infos)
+                                            } else {
+                                                Toast.makeText(
+                                                    context,
+                                                    attempt.error.ifBlank { "获取模型失败" },
+                                                    Toast.LENGTH_LONG
+                                                ).show()
                                             }
                                         }
-                                    },
-                                    onSelectAsChat = { if (modelIdx >= 0) onModelIndexChange(modelIdx) },
-                                    onToggleEnabled = { checked ->
-                                        updateModelMeta(modelName, provider.metaOf(modelName).copy(enabled = checked))
-                                    },
-                                    onTogglePinned = {
-                                        val meta = provider.metaOf(modelName)
-                                        updateModelMeta(modelName, meta.copy(pinned = !meta.pinned))
-                                    },
-                                    onEdit = { editingModel = modelName },
-                                    onDelete = { removeModel(modelName) }
+                                    }
+                                },
+                                enabled = !isFetching,
+                                modifier = Modifier.height(38.dp).testTag("model-fetch"),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                if (isFetching) {
+                                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.Cloud, null, modifier = Modifier.size(15.dp))
+                                }
+                                Spacer(Modifier.width(4.dp))
+                                Text("获取模型", fontSize = 12.sp)
+                            }
+                            TextButton(
+                                onClick = { selectMode = true },
+                                modifier = Modifier.testTag("model-select-mode"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) { Text("选择", fontSize = 12.sp) }
+                        }
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+
+                    ModelFilterBar(
+                        filter = modelFilter,
+                        sort = modelSort,
+                        onFilterChange = { modelFilter = it },
+                        onSortChange = { modelSort = it }
+                    )
+
+                    if (selectMode) {
+                        Spacer(Modifier.height(6.dp))
+                        ModelSelectionBar(
+                            selectedCount = activeTestSelection.size,
+                            isTesting = isTesting,
+                            onTest = {
+                                testResults = emptyList()
+                                startTesting(modelList.filter { it in activeTestSelection })
+                            },
+                            onEnable = {
+                                activeTestSelection.forEach { m ->
+                                    updateModelMeta(m, provider.metaOf(m).copy(enabled = true))
+                                }
+                            },
+                            onDisable = {
+                                activeTestSelection.forEach { m ->
+                                    updateModelMeta(m, provider.metaOf(m).copy(enabled = false))
+                                }
+                            },
+                            onRemove = { if (activeTestSelection.isNotEmpty()) pendingBatchDelete = true }
+                        )
+                    }
+
+                    TestSummaryBar(
+                        testResults = testResults,
+                        isTesting = isTesting,
+                        onStop = {
+                            testingJob?.cancel()
+                            isTesting = false
+                            testingJob = null
+                        },
+                        onRetryFailed = { failed ->
+                            testResults = testResults.filter { it.success }
+                            startTesting(failed)
+                        }
+                    )
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (sortedModels.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (modelList.isEmpty()) "暂无模型\n点击「获取模型」从 API 拉取"
+                                    else "没有符合筛选条件的模型",
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                                    textAlign = TextAlign.Center
                                 )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                contentPadding = PaddingValues(bottom = 12.dp)
+                            ) {
+                                modelGroups.forEach { (title, models) ->
+                                    item(key = "group:$title") { ModelGroupHeader(title = title, count = models.size) }
+                                    items(models, key = { it }) { modelName ->
+                                        val modelIdx = modelList.indexOf(modelName)
+                                        ModelRow(
+                                            modelName = modelName,
+                                            meta = provider.metaOf(modelName),
+                                            testResult = testResults.find { it.model == modelName },
+                                            selectMode = selectMode,
+                                            selectedForTest = modelName in activeTestSelection,
+                                            isChatModel = modelIdx == modelIndex,
+                                            onToggleSelect = {
+                                                selectedTestModels =
+                                                    if (modelName in activeTestSelection) activeTestSelection - modelName
+                                                    else activeTestSelection + modelName
+                                            },
+                                            onSelectAsChat = { if (modelIdx >= 0) onModelIndexChange(modelIdx) },
+                                            onToggleEnabled = { checked ->
+                                                updateModelMeta(modelName, provider.metaOf(modelName).copy(enabled = checked))
+                                            },
+                                            onTogglePinned = {
+                                                val meta = provider.metaOf(modelName)
+                                                updateModelMeta(modelName, meta.copy(pinned = !meta.pinned))
+                                            },
+                                            onEdit = { editingModel = modelName },
+                                            onDelete = { pendingDeleteModel = modelName }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+
+                2 -> KeysTab(
+                    provider = provider,
+                    tick = keyTick,
+                    testing = keyTesting,
+                    progress = keyProgress,
+                    onTestAll = { testKeys(keyEntries, silent = false) },
+                    onAdd = {
+                        addingKeyId = newKeyId()
+                        addingKey = true
+                    },
+                    onEdit = { entry -> editingKey = entry },
+                    onToggle = { entry, enabled ->
+                        applyKeys(keyEntries.map { if (it.id == entry.id) it.copy(enabled = enabled) else it })
+                    },
+                    onDelete = { entry -> pendingDeleteKey = entry },
+                    onTestOne = { entry -> testKeys(listOf(entry), silent = false) },
+                    onStrategy = { strategy ->
+                        onUpdateProvider(providerIndex, latestProvider.value.copy(keyStrategy = strategy))
+                    }
+                )
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+    }
+
+    // ── 懒体检：进入「密钥」tab 时，若距上次体检超过 30 分钟就静默测一遍 ──
+    //
+    // 两个刻意的限制：
+    // 1. 只在**确实存在多密钥列表**（provider.keys 非空）时才跑。只有镜像 apiKey 的
+    //    老数据/测试夹具不该在切 tab 时凭空发网络请求。
+    // 2. 只以 selectedTab 为 key，所以「进入 tab」才触发；添加/删除密钥不会顺手发请求。
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != 2) return@LaunchedEffect
+        if (keyTesting) return@LaunchedEffect
+        if (provider.keys.isEmpty() || !provider.hasAnyKey()) return@LaunchedEffect
+        val checked = keyEntries.maxOfOrNull { KeyStats.of(it.id).lastCheckedAt } ?: 0L
+        val now = System.currentTimeMillis()
+        if (checked > 0L && now - checked < KEY_CHECK_INTERVAL_MS) return@LaunchedEffect
+        testKeys(keyEntries, silent = true)
+    }
+
+    // ── 二次确认弹窗（删除模型 / 批量删除 / 删除密钥）──
+
+    pendingDeleteModel?.let { model ->
+        ConfirmDialog(
+            title = "移除模型",
+            message = "确定要移除「${provider.metaOf(model).title(model)}」吗？它的能力元数据也会一并删除。",
+            confirmLabel = "移除",
+            confirmTag = "model-delete-confirm",
+            onConfirm = {
+                pendingDeleteModel = null
+                removeModelWithUndo(model)
+            },
+            onDismiss = { pendingDeleteModel = null }
+        )
+    }
+
+    if (pendingBatchDelete) {
+        val targets = activeTestSelection.toList()
+        ConfirmDialog(
+            title = "批量移除",
+            message = "确定要移除选中的 ${targets.size} 个模型吗？",
+            confirmLabel = "移除",
+            confirmTag = "model-batch-delete-confirm",
+            onConfirm = {
+                pendingBatchDelete = false
+                removeModelsWithUndo(targets)
+            },
+            onDismiss = { pendingBatchDelete = false }
+        )
+    }
+
+    pendingDeleteKey?.let { entry ->
+        val index = keyEntries.indexOfFirst { it.id == entry.id }
+        ConfirmDialog(
+            title = "删除密钥",
+            message = "确定要删除「${entry.displayName(if (index >= 0) index else 0)}」吗？删除后无法找回。",
+            confirmLabel = "删除",
+            confirmTag = "key-delete-confirm",
+            onConfirm = {
+                pendingDeleteKey = null
+                KeyStats.clear(entry.id)
+                applyKeys(keyEntries.filter { it.id != entry.id })
+            },
+            onDismiss = { pendingDeleteKey = null }
+        )
+    }
+
+    if (addingKey) {
+        KeyEditDialog(
+            title = "添加密钥",
+            initial = ApiKeyEntry(id = addingKeyId),
+            onDismiss = { addingKey = false },
+            onConfirm = { label, key ->
+                // 从 effectiveKeys() 出发：老数据（只有单个 apiKey）在添加第二条时
+                // 不该被挤掉，仍以原 id 保留在列表里。
+                applyKeys(keyEntries + ApiKeyEntry(id = addingKeyId, key = key, label = label, enabled = true))
+                addingKey = false
+            }
+        )
+    }
+
+    editingKey?.let { entry ->
+        KeyEditDialog(
+            title = "编辑密钥",
+            initial = entry,
+            onDismiss = { editingKey = null },
+            onConfirm = { label, key ->
+                applyKeys(keyEntries.map { if (it.id == entry.id) it.copy(label = label, key = key) else it })
+                editingKey = null
+            }
+        )
     }
 
     editingModel?.let { modelName ->
@@ -539,6 +941,57 @@ private fun AddProviderChip(onClick: () -> Unit) {
     }
 }
 
+// ─── 通用小控件 ──────────────────────────────────────
+
+/** 二次确认弹窗：删除这类不可逆操作统一走它。 */
+@Composable
+private fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    confirmTag: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        text = { Text(message, fontSize = 13.sp) },
+        confirmButton = {
+            TextButton(onClick = onConfirm, modifier = Modifier.testTag(confirmTag)) {
+                Text(confirmLabel, color = DangerRed)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+/** 相对时间，用于密钥的「最后使用 / 体检」小字。 */
+private fun relativeTime(ts: Long, now: Long): String {
+    val diff = now - ts
+    if (diff < 0) {
+        val ahead = -diff
+        return when {
+            ahead < 60_000 -> "稍后"
+            ahead < 3_600_000 -> "${ahead / 60_000} 分钟后"
+            else -> "${ahead / 3_600_000} 小时后"
+        }
+    }
+    return when {
+        diff < 60_000 -> "刚刚"
+        diff < 3_600_000 -> "${diff / 60_000} 分钟前"
+        diff < 86_400_000 -> "${diff / 3_600_000} 小时前"
+        else -> "${diff / 86_400_000} 天前"
+    }
+}
+
+private fun keyStatusColor(status: KeyStatus): Color = when (status) {
+    KeyStatus.OK -> SuccessGreen
+    KeyStatus.COOLING -> CoolingAmber
+    KeyStatus.INVALID -> DangerRed
+    KeyStatus.UNKNOWN -> UnknownGray
+}
+
 // ─── Tab 1：基本配置 ─────────────────────────────────
 
 @Composable
@@ -547,12 +1000,10 @@ private fun BasicConfigTab(
     onNameChange: (String) -> Unit,
     editBaseUrl: String,
     onBaseUrlChange: (String) -> Unit,
-    editApiKey: String,
-    onApiKeyChange: (String) -> Unit,
-    showApiKey: Boolean,
-    onToggleApiKeyVisible: () -> Unit,
     editProtocol: ApiProtocol,
     onProtocolChange: (ApiProtocol) -> Unit,
+    keySummary: String,
+    onManageKeys: () -> Unit,
     canDelete: Boolean,
     onSave: () -> Unit,
     onDelete: () -> Unit
@@ -590,21 +1041,38 @@ private fun BasicConfigTab(
                     placeholder = { Text("https://api.example.com") },
                     modifier = Modifier.fillMaxWidth(), singleLine = true
                 )
-                OutlinedTextField(
-                    value = editApiKey, onValueChange = onApiKeyChange,
-                    label = { Text("API Key") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true,
-                    visualTransformation = if (showApiKey) VisualTransformation.None
-                    else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = onToggleApiKeyVisible, modifier = Modifier.size(32.dp)) {
-                            Icon(
-                                if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = null, modifier = Modifier.size(18.dp)
+
+                // 密钥改到独立 tab 管理，这里只留一行只读摘要 + 跳转入口。
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "API 密钥", fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                keySummary, fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                                modifier = Modifier.testTag("api-key-summary")
                             )
                         }
+                        OutlinedButton(
+                            onClick = onManageKeys,
+                            modifier = Modifier.testTag("api-key-manage"),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                        ) { Text("管理密钥", fontSize = 12.sp) }
                     }
-                )
+                }
+
                 ProtocolSelector(protocol = editProtocol, onProtocolChange = onProtocolChange)
             }
         }
@@ -687,115 +1155,181 @@ private fun ProtocolSelector(protocol: ApiProtocol, onProtocolChange: (ApiProtoc
 
 // ─── Tab 2：模型管理 ─────────────────────────────────
 
+/** 紧凑搜索框：38dp 高，与「获取模型」同处一行。 */
 @Composable
 private fun ModelSearchField(query: String, onQueryChange: (String) -> Unit) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        placeholder = { Text("搜索模型...", fontSize = 13.sp) },
-        leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp)) },
-        modifier = Modifier.fillMaxWidth(),
-        singleLine = true,
-        textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
-        shape = RoundedCornerShape(12.dp),
-        colors = TextFieldDefaults.outlinedTextFieldColors(
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-        ),
-        trailingIcon = if (query.isNotEmpty()) {
-            {
-                IconButton(onClick = { onQueryChange("") }) {
-                    Icon(Icons.Default.Clear, null, modifier = Modifier.size(18.dp))
-                }
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth().height(38.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.Search, null, modifier = Modifier.size(15.dp), tint = muted)
+            Spacer(Modifier.width(6.dp))
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                textStyle = LocalTextStyle.current.copy(
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                modifier = Modifier.weight(1f).testTag("model-search")
+            ) { innerTextField ->
+                if (query.isEmpty()) Text("搜索模型…", fontSize = 12.sp, color = muted)
+                innerTextField()
             }
-        } else null
-    )
-}
-
-@Composable
-private fun ModelActionBar(
-    isFetching: Boolean,
-    isTesting: Boolean,
-    selectedCount: Int,
-    onFetch: () -> Unit,
-    onTest: () -> Unit,
-    onStop: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-                onClick = onFetch,
-                modifier = Modifier.weight(1f),
-                enabled = !isFetching,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                if (isFetching) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.Cloud, null, modifier = Modifier.size(16.dp))
-                }
-                Spacer(Modifier.width(4.dp))
-                Text("获取模型", fontSize = 12.sp)
-            }
-            FilledTonalButton(
-                onClick = onTest,
-                modifier = Modifier.weight(1f),
-                enabled = !isTesting && selectedCount > 0,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                if (isTesting) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(16.dp))
-                }
-                Spacer(Modifier.width(4.dp))
-                Text("测试($selectedCount)", fontSize = 12.sp)
-            }
-        }
-
-        if (isTesting) {
-            Spacer(Modifier.height(6.dp))
-            OutlinedButton(
-                onClick = onStop,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed),
-                border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.5f))
-            ) {
-                Icon(Icons.Default.Close, null, modifier = Modifier.size(14.dp), tint = DangerRed)
-                Spacer(Modifier.width(4.dp))
-                Text("停止测试", fontSize = 12.sp, color = DangerRed)
+            if (query.isNotEmpty()) {
+                Icon(
+                    Icons.Default.Clear, "清空",
+                    modifier = Modifier.size(15.dp).clickable { onQueryChange("") },
+                    tint = muted
+                )
             }
         }
     }
 }
 
+/** 筛选 + 排序一行 chips（横向可滚动，只占一行高度）。 */
 @Composable
-private fun ModelListHeader(
-    totalCount: Int,
-    filteredCount: Int,
-    onSelectAll: () -> Unit,
-    onInvertSelection: () -> Unit
+private fun ModelFilterBar(
+    filter: ModelFilter,
+    sort: ModelSort,
+    onFilterChange: (ModelFilter) -> Unit,
+    onSortChange: (ModelSort) -> Unit
 ) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "共 $totalCount 个模型", fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-        )
-        if (filteredCount < totalCount) {
-            Text(
-                " · 筛选 $filteredCount 个", fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        ModelFilter.values().forEach { option ->
+            FilterChip(
+                selected = filter == option,
+                onClick = { onFilterChange(option) },
+                label = { Text(option.label, fontSize = 11.sp) },
+                modifier = Modifier.testTag("model-filter-${option.key}")
             )
         }
-        Spacer(Modifier.weight(1f))
-        TextButton(
-            onClick = onSelectAll,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-        ) { Text("全选", fontSize = 11.sp) }
-        TextButton(
-            onClick = onInvertSelection,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-        ) { Text("反选", fontSize = 11.sp) }
+        Spacer(
+            Modifier.padding(horizontal = 2.dp).width(1.dp).height(16.dp)
+                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+        )
+        ModelSort.values().forEach { option ->
+            FilterChip(
+                selected = sort == option,
+                onClick = { onSortChange(option) },
+                label = { Text(option.label, fontSize = 11.sp) },
+                modifier = Modifier.testTag("model-sort-${option.key}")
+            )
+        }
+    }
+}
+
+/** 多选模式的底部操作条：测试选中 / 批量启用 / 批量停用 / 批量移除。 */
+@Composable
+private fun ModelSelectionBar(
+    selectedCount: Int,
+    isTesting: Boolean,
+    onTest: () -> Unit,
+    onEnable: () -> Unit,
+    onDisable: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val hasSelection = selectedCount > 0
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SelectionAction(
+                label = if (isTesting) "测试中" else "测试($selectedCount)",
+                icon = Icons.Default.PlayArrow,
+                enabled = hasSelection && !isTesting,
+                tag = "model-test-selected",
+                modifier = Modifier.weight(1f),
+                onClick = onTest
+            )
+            SelectionAction(
+                label = "启用",
+                icon = Icons.Default.Check,
+                enabled = hasSelection,
+                tag = "model-batch-enable",
+                modifier = Modifier.weight(1f),
+                onClick = onEnable
+            )
+            SelectionAction(
+                label = "停用",
+                icon = Icons.Default.Close,
+                enabled = hasSelection,
+                tag = "model-batch-disable",
+                modifier = Modifier.weight(1f),
+                onClick = onDisable
+            )
+            SelectionAction(
+                label = "移除",
+                icon = Icons.Default.Delete,
+                enabled = hasSelection,
+                tag = "model-batch-remove",
+                modifier = Modifier.weight(1f),
+                danger = true,
+                onClick = onRemove
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionAction(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    tag: String,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    val tint = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+        danger -> DangerRed
+        else -> MaterialTheme.colorScheme.primary
+    }
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.testTag(tag),
+        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
+    ) {
+        Icon(icon, null, modifier = Modifier.size(15.dp), tint = tint)
+        Spacer(Modifier.width(3.dp))
+        Text(label, fontSize = 11.sp, color = tint, maxLines = 1)
+    }
+}
+
+/** 分组标题。数量并入同一个文本节点，避免与行内「已停用」徽章同名。 */
+@Composable
+private fun ModelGroupHeader(title: String, count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "$title · $count",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+        )
     }
 }
 
@@ -803,9 +1337,10 @@ private fun ModelListHeader(
 private fun TestSummaryBar(
     testResults: List<TestResult>,
     isTesting: Boolean,
+    onStop: () -> Unit,
     onRetryFailed: (List<String>) -> Unit
 ) {
-    if (testResults.isEmpty()) return
+    if (testResults.isEmpty() && !isTesting) return
 
     val passCount = testResults.count { it.success }
     val avgLatency = testResults.filter { it.success }
@@ -822,15 +1357,25 @@ private fun TestSummaryBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(start = 10.dp, end = 4.dp)
         ) {
+            if (isTesting) {
+                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
-                "成功 $passCount/${testResults.size}" +
+                if (testResults.isEmpty()) "测试中…"
+                else "成功 $passCount/${testResults.size}" +
                     (if (passCount > 0) " · 平均 ${avgLatency}ms" else ""),
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                 modifier = Modifier.weight(1f).padding(vertical = 6.dp)
             )
-            if (failedModels.isNotEmpty() && !isTesting) {
+            if (isTesting) {
+                TextButton(
+                    onClick = onStop,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) { Text("停止", fontSize = 11.sp, color = DangerRed) }
+            } else if (failedModels.isNotEmpty()) {
                 TextButton(
                     onClick = { onRetryFailed(failedModels) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
@@ -873,7 +1418,7 @@ private fun MetaBadge(text: String, tint: Color) {
 }
 
 /**
- * 模型行的徽章区。
+ * 模型行的徽章区（紧凑版，服务于 64dp 行高）。
  *
  * 只在确实知道能力时才显示徽章：上下文窗口 > 0 才显示窗口；
  * 视觉 / 推理各自为真才显示。**三项都未知时不显示任何徽章**
@@ -890,7 +1435,7 @@ private fun ModelMetaBadges(meta: ModelMeta, enabled: Boolean) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.padding(top = 3.dp)
+        modifier = Modifier.padding(top = 2.dp)
     ) {
         if (contextLabel.isNotEmpty()) MetaBadge(contextLabel, MaterialTheme.colorScheme.primary)
         if (meta.supportsVision) MetaBadge("视觉", SuccessGreen)
@@ -900,145 +1445,591 @@ private fun ModelMetaBadges(meta: ModelMeta, enabled: Boolean) {
 }
 
 /**
- * 单行模型。
+ * 单行模型（目标行高 64dp）。
  *
- * 首行：勾选框（参与批量测试）/ 标题与徽章 / 测试结果 / 当前使用的箭头或对勾。
- * 次行右对齐：置顶、编辑、删除与启用开关（放在次行是为了窄屏上不把标题挤没）。
+ * 布局：[3dp 竖色条] → [多选模式的 Checkbox] → [紧凑启用开关] → [标题/副标题/徽章]
+ * → [测试结果] → [⋮ 溢出菜单]。
+ *
+ * 停用不再用整行 alpha 表达（那样连徽章都看不清），改成左侧灰色竖条 + 标题变灰；
+ * 「当前使用」也不单独占一行，而是并进徽章行 + 浅色底 + 主色竖条。
  */
 @Composable
 private fun ModelRow(
     modelName: String,
     meta: ModelMeta,
     testResult: TestResult?,
-    checkedForTest: Boolean,
+    selectMode: Boolean,
+    selectedForTest: Boolean,
     isChatModel: Boolean,
-    onToggleTest: () -> Unit,
+    onToggleSelect: () -> Unit,
     onSelectAsChat: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onTogglePinned: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    // 停用的模型不显示为「当前使用」，整行降低不透明度。
     val showAsCurrent = isChatModel && meta.enabled
-    val rowAlpha = if (meta.enabled) 1f else 0.45f
-    val mutedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    val barColor = when {
+        showAsCurrent -> MaterialTheme.colorScheme.primary
+        meta.enabled -> SuccessGreen.copy(alpha = 0.7f)
+        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+    }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = when {
             testResult?.success == true -> SuccessGreen.copy(alpha = 0.08f)
             testResult?.success == false -> DangerRed.copy(alpha = 0.08f)
-            showAsCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+            showAsCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
             else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
         },
-        border = when {
-            showAsCurrent -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-            checkedForTest -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
-            else -> BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-        },
+        border = if (showAsCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { if (meta.enabled) onSelectAsChat() }
+            .clickable {
+                when {
+                    selectMode -> onToggleSelect()
+                    meta.enabled -> onSelectAsChat()
+                }
+            }
     ) {
-        Column(
+        Row(
             modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .alpha(rowAlpha)
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .padding(end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            // 左侧 3dp 竖色条：当前使用 = 主色，启用 = 绿，停用 = 灰
+            Spacer(
+                Modifier
+                    .width(3.dp)
+                    .height(40.dp)
+                    .drawBehind { drawRect(color = barColor) }
+            )
+            Spacer(Modifier.width(7.dp))
+
+            if (selectMode) {
                 Checkbox(
-                    checked = checkedForTest,
-                    onCheckedChange = { onToggleTest() },
-                    modifier = Modifier.size(20.dp),
+                    checked = selectedForTest,
+                    onCheckedChange = { onToggleSelect() },
+                    modifier = Modifier.size(22.dp).testTag("model-check-$modelName"),
                     colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary)
                 )
-                Spacer(Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        meta.title(modelName), fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (showAsCurrent) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    if (meta.displayName.isNotBlank() && meta.displayName != modelName) {
-                        Text(
-                            modelName, fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    ModelMetaBadges(meta = meta, enabled = meta.enabled)
-                    if (showAsCurrent) {
-                        Text(
-                            "当前使用", fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                        )
-                    }
-                }
-                if (testResult != null) {
-                    Spacer(Modifier.width(6.dp))
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        modifier = Modifier.widthIn(max = 96.dp)
-                    ) {
-                        Text(
-                            if (testResult.success) "✓ 通过 ${testResult.latencyMs}ms" else "✗ 失败",
-                            fontSize = 11.sp,
-                            color = if (testResult.success) SuccessGreen else DangerRed,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            testResult.message, fontSize = 9.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    if (showAsCurrent) Icons.Default.Check else Icons.Default.KeyboardArrowRight,
-                    null,
-                    modifier = Modifier.size(18.dp),
-                    tint = if (showAsCurrent) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                )
+                Spacer(Modifier.width(2.dp))
             }
 
+            // 紧凑开关：视觉缩小，但保留 Material 的 48dp 触摸目标
+            Switch(
+                checked = meta.enabled,
+                onCheckedChange = onToggleEnabled,
+                modifier = Modifier.scale(0.7f).testTag("model-enabled-$modelName")
+            )
+            Spacer(Modifier.width(6.dp))
+
+            Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
+                Text(
+                    meta.title(modelName), fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = when {
+                        !meta.enabled -> muted
+                        showAsCurrent -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (meta.displayName.isNotBlank() && meta.displayName != modelName) {
+                    Text(
+                        modelName, fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ModelMetaBadges(meta = meta, enabled = meta.enabled)
+                    if (showAsCurrent) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "当前使用", fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            if (testResult != null) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.width(76.dp)
+                ) {
+                    Text(
+                        if (testResult.success) "✓ 通过 ${testResult.latencyMs}ms" else "✗ 失败",
+                        fontSize = 10.sp,
+                        color = if (testResult.success) SuccessGreen else DangerRed,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        testResult.message, fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            ModelOverflowMenu(
+                modelName = modelName,
+                pinned = meta.pinned,
+                onTogglePinned = onTogglePinned,
+                onEdit = onEdit,
+                onDelete = onDelete
+            )
+        }
+    }
+}
+
+/** 模型行的 ⋮ 菜单：二级操作全部收在这里。 */
+@Composable
+private fun ModelOverflowMenu(
+    modelName: String,
+    pinned: Boolean,
+    onTogglePinned: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(30.dp).testTag("model-menu-$modelName")
+        ) {
+            Icon(Icons.Default.MoreVert, "更多", modifier = Modifier.size(18.dp), tint = muted)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin, null,
+                            modifier = Modifier.size(15.dp),
+                            tint = if (pinned) MaterialTheme.colorScheme.primary else muted
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (pinned) "取消置顶" else "置顶", fontSize = 13.sp)
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    onTogglePinned()
+                },
+                modifier = Modifier.testTag("model-menu-pin-$modelName")
+            )
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Edit, null, modifier = Modifier.size(15.dp), tint = muted)
+                        Spacer(Modifier.width(8.dp))
+                        Text("编辑", fontSize = 13.sp)
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    onEdit()
+                },
+                modifier = Modifier.testTag("model-menu-edit-$modelName")
+            )
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Delete, null, modifier = Modifier.size(15.dp), tint = DangerRed)
+                        Spacer(Modifier.width(8.dp))
+                        Text("移除", fontSize = 13.sp, color = DangerRed)
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    onDelete()
+                },
+                modifier = Modifier.testTag("model-menu-delete-$modelName")
+            )
+        }
+    }
+}
+
+// ─── Tab 3：密钥 ─────────────────────────────────────
+
+/**
+ * 密钥管理页：摘要行 + 测试全部 / 添加密钥 + 轮换策略 + 每条密钥一行（状态点 / 备注名 /
+ * 掩码 / 延迟与最后使用 / ⋮ 菜单）。
+ *
+ * [tick] 只是为了让 [KeyStats] 这种非 Compose 状态在体检后触发一次重组。
+ */
+@Composable
+private fun KeysTab(
+    provider: ApiProvider,
+    tick: Int,
+    testing: Boolean,
+    progress: Pair<Int, Int>,
+    onTestAll: () -> Unit,
+    onAdd: () -> Unit,
+    onEdit: (ApiKeyEntry) -> Unit,
+    onToggle: (ApiKeyEntry, Boolean) -> Unit,
+    onDelete: (ApiKeyEntry) -> Unit,
+    onTestOne: (ApiKeyEntry) -> Unit,
+    onStrategy: (KeyStrategy) -> Unit
+) {
+    val keys = provider.effectiveKeys()
+    val now = System.currentTimeMillis()
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    // 读一下 tick：KeyStats 变化后靠它触发重组（值本身不参与渲染）
+    val summary = if (tick >= 0) KeyStats.summaryOf(provider, now) else ""
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("密钥", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            OutlinedButton(
+                onClick = onTestAll,
+                enabled = !testing && keys.isNotEmpty(),
+                modifier = Modifier.height(34.dp).testTag("key-test-all"),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            ) {
+                if (testing) {
+                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(4.dp))
+                    Text("${progress.first}/${progress.second}", fontSize = 12.sp)
+                } else {
+                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("测试全部", fontSize = 12.sp)
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            FilledTonalButton(
+                onClick = onAdd,
+                modifier = Modifier.height(34.dp).testTag("key-add"),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            ) {
+                Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("添加密钥", fontSize = 12.sp)
+            }
+        }
+
+        Text(summary, fontSize = 11.sp, color = muted, modifier = Modifier.testTag("key-summary"))
+
+        // 轮换策略
+        Column(modifier = Modifier.fillMaxWidth().testTag("key-strategy")) {
+            Text("轮换策略", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = muted)
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = onTogglePinned, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        if (meta.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        contentDescription = if (meta.pinned) "取消置顶" else "置顶",
-                        modifier = Modifier.size(16.dp),
-                        tint = if (meta.pinned) MaterialTheme.colorScheme.primary else mutedColor
+                KeyStrategy.values().forEach { option ->
+                    FilterChip(
+                        selected = provider.keyStrategy == option,
+                        onClick = { onStrategy(option) },
+                        label = { Text(option.label, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("key-strategy-${option.name.lowercase().replace("_", "")}")
                     )
                 }
-                IconButton(onClick = onEdit, modifier = Modifier.size(30.dp).testTag("model-edit-$modelName")) {
-                    Icon(
-                        Icons.Default.Edit, contentDescription = "编辑",
-                        modifier = Modifier.size(16.dp), tint = mutedColor
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                provider.keyStrategy.hint, fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+            )
+        }
+
+        Divider()
+
+        if (keys.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("还没有密钥，点下方按钮添加", fontSize = 13.sp, color = muted)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "添加多条密钥后，请求会按上面的策略自动轮换：某条失败（401/403/429/5xx）时自动换下一条重试。",
+                        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        Icons.Default.Delete, contentDescription = "移除",
-                        modifier = Modifier.size(16.dp), tint = mutedColor
-                    )
-                }
-                Switch(
-                    checked = meta.enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("model-enabled-$modelName")
+            }
+        } else {
+            keys.forEachIndexed { index, entry ->
+                KeyRow(
+                    entry = entry,
+                    index = index,
+                    stat = KeyStats.of(entry.id),
+                    testing = testing,
+                    now = now,
+                    onEdit = { onEdit(entry) },
+                    onToggle = { enabled -> onToggle(entry, enabled) },
+                    onTest = { onTestOne(entry) },
+                    onDelete = { onDelete(entry) }
                 )
             }
         }
     }
+}
+
+@Composable
+private fun KeyRow(
+    entry: ApiKeyEntry,
+    index: Int,
+    stat: KeyStat,
+    testing: Boolean,
+    now: Long,
+    onEdit: () -> Unit,
+    onToggle: (Boolean) -> Unit,
+    onTest: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val statusColor = keyStatusColor(stat.status)
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+
+    val detail = buildList {
+        if (stat.latencyMs > 0) add("${stat.latencyMs}ms")
+        if (stat.lastCheckedAt > 0) add("体检 ${relativeTime(stat.lastCheckedAt, now)}")
+        if (stat.lastUsedAt > 0) add("最后使用 ${relativeTime(stat.lastUsedAt, now)}")
+        if (stat.status == KeyStatus.COOLING && stat.cooldownUntil > now) {
+            add("冷却 ${relativeTime(stat.cooldownUntil, now)}")
+        }
+        if (stat.successCount > 0 || stat.failCount > 0) {
+            add("成功 ${stat.successCount} / 失败 ${stat.failCount}")
+        }
+    }.joinToString(" · ")
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 12.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(if (entry.enabled) statusColor else UnknownGray)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.displayName(index), fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (entry.enabled) MaterialTheme.colorScheme.onSurface else muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (entry.enabled) stat.status.label else "已停用",
+                        fontSize = 10.sp, color = if (entry.enabled) statusColor else muted
+                    )
+                }
+                Text(
+                    entry.masked(), fontSize = 10.sp, color = muted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (detail.isNotEmpty()) {
+                    Text(
+                        detail, fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (stat.lastError.isNotBlank()) {
+                    Text(
+                        stat.lastError, fontSize = 10.sp, color = DangerRed,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            KeyOverflowMenu(
+                entry = entry,
+                testing = testing,
+                onEditLabel = onEdit,
+                onEditKey = onEdit,
+                onToggle = { onToggle(!entry.enabled) },
+                onTest = onTest,
+                onDelete = onDelete
+            )
+        }
+    }
+}
+
+/** 单条密钥的 ⋮ 菜单。 */
+@Composable
+private fun KeyOverflowMenu(
+    entry: ApiKeyEntry,
+    testing: Boolean,
+    onEditLabel: () -> Unit,
+    onEditKey: () -> Unit,
+    onToggle: () -> Unit,
+    onTest: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(30.dp).testTag("key-menu-${entry.id}")
+        ) {
+            Icon(Icons.Default.MoreVert, "更多", modifier = Modifier.size(18.dp), tint = muted)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text("编辑备注", fontSize = 13.sp) },
+                onClick = {
+                    expanded = false
+                    onEditLabel()
+                },
+                modifier = Modifier.testTag("key-menu-label-${entry.id}")
+            )
+            DropdownMenuItem(
+                text = { Text("改密钥内容", fontSize = 13.sp) },
+                onClick = {
+                    expanded = false
+                    onEditKey()
+                },
+                modifier = Modifier.testTag("key-menu-key-${entry.id}")
+            )
+            DropdownMenuItem(
+                text = { Text("测试这一条", fontSize = 13.sp) },
+                enabled = !testing,
+                onClick = {
+                    expanded = false
+                    onTest()
+                },
+                modifier = Modifier.testTag("key-menu-test-${entry.id}")
+            )
+            DropdownMenuItem(
+                text = { Text(if (entry.enabled) "停用" else "启用", fontSize = 13.sp) },
+                onClick = {
+                    expanded = false
+                    onToggle()
+                },
+                modifier = Modifier.testTag("key-menu-toggle-${entry.id}")
+            )
+            DropdownMenuItem(
+                text = { Text("删除", fontSize = 13.sp, color = DangerRed) },
+                onClick = {
+                    expanded = false
+                    onDelete()
+                },
+                modifier = Modifier.testTag("key-menu-delete-${entry.id}")
+            )
+        }
+    }
+}
+
+/**
+ * 添加 / 编辑密钥弹窗。备注名 + 密钥内容两个输入框，密钥默认打码并带显示切换；
+ * 保存时 trim，**空密钥不允许保存**。
+ */
+@Composable
+private fun KeyEditDialog(
+    title: String,
+    initial: ApiKeyEntry,
+    onDismiss: () -> Unit,
+    onConfirm: (label: String, key: String) -> Unit
+) {
+    var label by remember(initial.id) { mutableStateOf(initial.label) }
+    var keyText by remember(initial.id) { mutableStateOf(initial.key) }
+    var visible by remember(initial.id) { mutableStateOf(false) }
+    var showError by remember(initial.id) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "密钥只保存在本机；多条密钥可按策略自动轮换",
+                    fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                )
+                // 错误提示放在**标题区**而不是下面的滚动内容区：内容区高度受限时会把最后一行裁掉，
+                // 用户就只看到输入框变红、看不到原因（实测踩到过：控件树里节点存在但不可见）。
+                if (showError) {
+                    Text(
+                        "密钥不能为空",
+                        fontSize = 11.sp, color = DangerRed,
+                        modifier = Modifier.padding(top = 4.dp).testTag("key-dialog-error")
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = label, onValueChange = { label = it },
+                    label = { Text("备注名") },
+                    placeholder = { Text("例如：主号 / 备用") },
+                    modifier = Modifier.fillMaxWidth().testTag("key-dialog-label"),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = keyText,
+                    onValueChange = {
+                        keyText = it
+                        if (showError && it.isNotBlank()) showError = false
+                    },
+                    label = { Text("API Key") },
+                    placeholder = { Text("sk-...") },
+                    modifier = Modifier.fillMaxWidth().testTag("key-dialog-key"),
+                    singleLine = true,
+                    isError = showError,
+                    visualTransformation = if (visible) VisualTransformation.None
+                    else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { visible = !visible },
+                            modifier = Modifier.size(32.dp).testTag("key-dialog-toggle")
+                        ) {
+                            Icon(
+                                if (visible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (visible) "隐藏密钥" else "显示密钥",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val k = keyText.trim()
+                    if (k.isEmpty()) showError = true else onConfirm(label.trim(), k)
+                },
+                modifier = Modifier.testTag("key-dialog-save")
+            ) { Text("保存") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.testTag("key-dialog-cancel")) { Text("取消") }
+        }
+    )
 }
 
 // ─── 单模型编辑弹窗 ──────────────────────────────────

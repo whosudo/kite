@@ -3,6 +3,8 @@ package com.example.myapp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -37,6 +39,138 @@ class RelayEndToEndTest {
     @Before
     fun skipWhenNoKey() {
         assumeTrue("未提供 RELAY_KEY，跳过联网用例", !relayKey.isNullOrBlank())
+        // 密钥状态是单例内存 + prefs 落盘，每个用例前清干净，避免互相污染
+        KeyStats.init(
+            InstrumentationRegistry.getInstrumentation().targetContext
+                .getSharedPreferences("ai_chat_data", android.content.Context.MODE_PRIVATE)
+        )
+        KeyStats.clearAll()
+    }
+
+    /** 一条语法合法但服务端必然会拒绝的密钥（401），用于验证失效识别与失败转移。 */
+    private val bogusKey = "sk-" + "0".repeat(40)
+
+    private fun providerWith(keys: List<ApiKeyEntry>, strategy: KeyStrategy) = ApiProvider(
+        name = "Relay",
+        baseUrl = baseUrl,
+        apiKey = keys.firstOrNull()?.key ?: "",
+        models = listOf(model),
+        keys = keys,
+        keyStrategy = strategy
+    )
+
+    /**
+     * 失败转移：第一条密钥是坏的，请求必须**自动换到下一条并成功**，
+     * 同时坏密钥被标记为鉴权失败、好密钥记录为可用。
+     */
+    @Test
+    fun keyRotation_failsOverFromBadKeyToGoodOne() = runBlocking {
+        val provider = providerWith(
+            listOf(
+                ApiKeyEntry(id = "bad", key = bogusKey, label = "坏密钥"),
+                ApiKeyEntry(id = "good", key = relayKey!!, label = "好密钥")
+            ),
+            KeyStrategy.FAILOVER
+        )
+
+        val result = streamChatWithRotation(
+            provider = provider,
+            model = model,
+            messages = listOf(ChatMessage(role = "user", content = "Reply with just: OK")),
+            systemPrompt = "",
+            temperature = 0.2f,
+            topP = 1f,
+            thinkingMode = ThinkingMode.OFF,
+            maxTokens = 64,
+            onChunk = { _, _ -> }
+        )
+
+        assertTrue("应当换到可用密钥后成功，实际错误：${result.error}", result.error.isEmpty())
+        assertTrue("应当拿到内容", result.content.isNotBlank())
+
+        val bad = KeyStats.of("bad")
+        assertEquals("坏密钥应被判为鉴权失败", KeyStatus.INVALID, bad.status)
+        assertEquals("坏密钥应记录 401", 401, bad.lastHttpCode)
+
+        val good = KeyStats.of("good")
+        assertEquals("好密钥应为可用", KeyStatus.OK, good.status)
+        assertTrue("好密钥应有成功计数", good.successCount >= 1)
+        println("E2E 轮换：坏密钥 httpCode=${bad.lastHttpCode} 状态=${bad.status} / 好密钥状态=${good.status}")
+    }
+
+    /** 全部密钥都不可用时，必须给出**可读的明确报错**（而不是空内容或崩溃）。 */
+    @Test
+    fun keyRotation_allKeysBadGivesClearError() = runBlocking {
+        val provider = providerWith(
+            listOf(
+                ApiKeyEntry(id = "bad1", key = bogusKey),
+                ApiKeyEntry(id = "bad2", key = "sk-" + "1".repeat(40))
+            ),
+            KeyStrategy.FAILOVER
+        )
+
+        val result = streamChatWithRotation(
+            provider = provider,
+            model = model,
+            messages = listOf(ChatMessage(role = "user", content = "hi")),
+            systemPrompt = "",
+            temperature = 0.2f,
+            topP = 1f,
+            thinkingMode = ThinkingMode.OFF,
+            maxTokens = 32,
+            onChunk = { _, _ -> }
+        )
+
+        assertTrue("必须报错", result.error.isNotEmpty())
+        assertTrue("报错要说清是密钥问题：${result.error}", result.error.contains("密钥"))
+        assertEquals(KeyStatus.INVALID, KeyStats.of("bad1").status)
+        assertEquals(KeyStatus.INVALID, KeyStats.of("bad2").status)
+        println("E2E 全坏密钥报错：${result.error.take(120)}")
+    }
+
+    /** 轮询策略下连续两次请求应落到不同的密钥上。 */
+    @Test
+    fun keyRotation_roundRobinAlternatesBetweenKeys() = runBlocking {
+        val provider = providerWith(
+            listOf(
+                ApiKeyEntry(id = "k1", key = relayKey!!),
+                ApiKeyEntry(id = "k2", key = relayKey!!)
+            ),
+            KeyStrategy.ROUND_ROBIN
+        )
+
+        repeat(2) {
+            val r = streamChatWithRotation(
+                provider = provider,
+                model = model,
+                messages = listOf(ChatMessage(role = "user", content = "Reply with just: OK")),
+                systemPrompt = "",
+                temperature = 0.2f,
+                topP = 1f,
+                thinkingMode = ThinkingMode.OFF,
+                maxTokens = 32,
+                onChunk = { _, _ -> }
+            )
+            assertTrue("轮询请求应当成功：${r.error}", r.error.isEmpty())
+        }
+
+        val s1 = KeyStats.of("k1")
+        val s2 = KeyStats.of("k2")
+        assertTrue("两条密钥都该被用过（k1=${s1.successCount}, k2=${s2.successCount}）",
+            s1.successCount >= 1 && s2.successCount >= 1)
+        println("E2E 轮询：k1=${s1.successCount} 次, k2=${s2.successCount} 次")
+    }
+
+    /** 密钥体检：坏密钥必须返回 401 与失败，好密钥必须返回成功。 */
+    @Test
+    fun testApiKey_detectsBadAndGoodKey() = runBlocking {
+        val bad = testApiKey(baseUrl, bogusKey, ApiProtocol.CHAT_COMPLETIONS)
+        assertFalse("坏密钥不应通过体检", bad.success)
+        assertEquals("坏密钥应返回 401", 401, bad.httpCode)
+
+        val good = testApiKey(baseUrl, relayKey!!, ApiProtocol.CHAT_COMPLETIONS)
+        assertTrue("好密钥应通过体检：${good.error}", good.success)
+        println("E2E 体检：坏=http${bad.httpCode} 好=成功(${good.latencyMs}ms, ${good.payload} 个模型)")
     }
 
     /** 三种协议的 /models 都要能拉到模型（同时验证各自的鉴权头）。 */

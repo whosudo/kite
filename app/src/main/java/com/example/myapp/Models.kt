@@ -51,6 +51,43 @@ data class ModelMeta(
     fun isKnown(): Boolean = contextWindow > 0 || maxOutputTokens > 0 || supportsVision || supportsReasoning
 }
 
+/** 多密钥的轮换策略。 */
+enum class KeyStrategy(val label: String, val hint: String) {
+    FAILOVER("故障转移", "始终优先用第一个可用密钥，失败才切到下一个"),
+    ROUND_ROBIN("轮询", "每次请求依次使用下一个密钥，把额度分摊到多个 key")
+}
+
+/**
+ * 一条 API 密钥。
+ *
+ * [id] 是稳定标识（生成一次后不再变）。密钥的**运行状态**（可用性/延迟/冷却）以它为键存在
+ * 独立的 `api_key_stats` 里——状态在每次请求后都会变，绝不能跟配置混在一起反复整体落盘。
+ */
+data class ApiKeyEntry(
+    val id: String = "",
+    val key: String = "",
+    /** 备注名，便于区分来源（如「主号」「备用」）。留空则显示为「密钥 N」。 */
+    val label: String = "",
+    val enabled: Boolean = true
+) {
+    fun displayName(index: Int): String = label.ifBlank { "密钥 ${index + 1}" }
+    fun masked(): String = maskKey(key)
+}
+
+/** 生成稳定且唯一的新密钥 id。 */
+fun newKeyId(): String =
+    "k" + System.currentTimeMillis().toString(36) + (0..9999).random().toString(36)
+
+/** 掩码显示：保留头 6 位与尾 4 位；过短的直接打点，避免把密钥整条显示出来。 */
+fun maskKey(key: String): String {
+    val k = key.trim()
+    return when {
+        k.isEmpty() -> ""
+        k.length <= 12 -> "••••" + k.takeLast(2)
+        else -> k.take(6) + "…" + k.takeLast(4)
+    }
+}
+
 data class ApiProvider(
     val name: String,
     val baseUrl: String,
@@ -58,8 +95,39 @@ data class ApiProvider(
     val models: List<String> = emptyList(),
     /** 模型 id → 元数据。键缺失即未知。 */
     val modelMeta: Map<String, ModelMeta> = emptyMap(),
-    val protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+    val protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS,
+    /** 多密钥。为空时回退到 [apiKey]，老数据零迁移。 */
+    val keys: List<ApiKeyEntry> = emptyList(),
+    val keyStrategy: KeyStrategy = KeyStrategy.FAILOVER
 )
+
+/**
+ * 生效的密钥列表：优先 [ApiProvider.keys]；为空时把旧的单 [ApiProvider.apiKey] 当作唯一一条。
+ * 因此老数据（只存了一个 apiKey）不需要任何迁移就能继续工作。
+ */
+fun ApiProvider.effectiveKeys(): List<ApiKeyEntry> {
+    if (keys.isNotEmpty()) return keys
+    return if (apiKey.isNotBlank()) listOf(ApiKeyEntry(id = legacyKeyId(), key = apiKey)) else emptyList()
+}
+
+/**
+ * 老数据（只存了单个 [ApiProvider.apiKey]）时的稳定密钥 id。
+ * 按 baseUrl 派生，保证同一供应商每次都映射到同一条统计，不会因为重启就丢状态。
+ */
+fun ApiProvider.legacyKeyId(): String =
+    "legacy-" + baseUrl.trim().trimEnd('/').lowercase().hashCode().toString(16)
+
+/** 是否配置过至少一条非空密钥（UI 判断「未配置」用）。 */
+fun ApiProvider.hasAnyKey(): Boolean = effectiveKeys().any { it.key.isNotBlank() }
+
+/**
+ * 写入密钥列表，并把第一条同步回 [ApiProvider.apiKey]（镜像）。
+ *
+ * 保留这个镜像字段，是为了让**尚未改造**成多密钥的旧路径、以及「⚠️ API Key 未配置」提示
+ * 都还能照常工作——即"改一处、其余不动"。
+ */
+fun ApiProvider.withKeys(list: List<ApiKeyEntry>): ApiProvider =
+    copy(keys = list, apiKey = list.firstOrNull { it.key.isNotBlank() }?.key ?: "")
 
 /** 取某模型的元数据；未登记则返回默认值（全部未知 / 启用）。 */
 fun ApiProvider.metaOf(model: String): ModelMeta = modelMeta[model] ?: ModelMeta()

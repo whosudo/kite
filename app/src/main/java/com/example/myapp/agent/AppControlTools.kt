@@ -7,6 +7,7 @@ import com.example.myapp.compactContextLabel
 import com.example.myapp.getAllRolePresets
 import com.example.myapp.loadCustomPresets
 import com.example.myapp.metaOf
+import com.example.myapp.pickKey
 import com.example.myapp.saveCustomPresets
 import com.example.myapp.testModel
 import com.example.myapp.themePresets
@@ -320,7 +321,7 @@ class TestModelTool : Tool {
             ?: return ToolResult("供应商序号 $pIdx 不存在。", false, "无供应商")
         val model = args.str("model") ?: prov.models.getOrNull(ctx.vm.modelIndexState.value) ?: prov.models.firstOrNull() ?: ""
         if (model.isEmpty()) return ToolResult("该供应商没有可测试的模型。", false, "无模型")
-        val r = testModel(prov.baseUrl, prov.apiKey, model, prov.protocol)
+        val r = testModel(prov.baseUrl, prov.pickKey(), model, prov.protocol)
         val status = if (r.success) "✅ 可用" else "❌ 不可用"
         return ToolResult("$status ${prov.name}/$model：${r.message}（${r.latencyMs}ms）", r.success, "$status $model")
     }

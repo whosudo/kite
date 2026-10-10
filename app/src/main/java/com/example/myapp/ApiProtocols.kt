@@ -443,7 +443,11 @@ internal suspend fun protocolChatOnce(
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolOnce", request = "POST $url", response = "HTTP ${resp.code}", error = text.take(300)), it) }
-                return@withContext RawStreamResult(error = "HTTP ${resp.code}: ${text.take(200)}")
+                return@withContext RawStreamResult(
+                    error = "HTTP ${resp.code}: ${text.take(200)}",
+                    httpCode = resp.code,
+                    retryAfterSec = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                )
             }
             prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "protocolOnce", request = "POST $url ($model)", response = text.take(300)), it) }
             parseFull(protocol, text)
@@ -487,7 +491,11 @@ internal suspend fun protocolChatStream(
         if (!response.isSuccessful) {
             val err = response.body?.string() ?: ""
             prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolStream", request = "POST $url ($model)", response = "HTTP ${response.code}", error = err.take(300)), it) }
-            return@withContext RawStreamResult(error = "HTTP ${response.code}: ${err.take(200)}")
+            return@withContext RawStreamResult(
+                error = "HTTP ${response.code}: ${err.take(200)}",
+                httpCode = response.code,
+                retryAfterSec = response.header("Retry-After")?.trim()?.toIntOrNull()
+            )
         }
         val reader = response.body?.byteStream()?.bufferedReader() ?: return@withContext RawStreamResult(error = "响应体为空")
         reader.use { r ->
@@ -815,7 +823,11 @@ internal suspend fun protocolChatOnceWithTools(
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolTools", request = "POST $url ($model)", response = "HTTP ${resp.code}", error = text.take(300)), it) }
-                return@withContext RawStreamResult(error = "HTTP ${resp.code}: ${text.take(200)}")
+                return@withContext RawStreamResult(
+                    error = "HTTP ${resp.code}: ${text.take(200)}",
+                    httpCode = resp.code,
+                    retryAfterSec = resp.header("Retry-After")?.trim()?.toIntOrNull()
+                )
             }
             parseFull(protocol, text)
         }

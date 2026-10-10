@@ -20,6 +20,8 @@ class MainActivity : ComponentActivity() {
 
         val prefs = getSharedPreferences("ai_chat_data", MODE_PRIVATE)
         LogStore.init(prefs)
+        // 密钥运行状态（可用性/冷却/延迟）单独落盘，与 providers 配置分开
+        KeyStats.init(prefs)
         // 首次启动把旧的整串 globalMemory 迁移为结构化记忆条目（幂等）
         migrateGlobalMemoryIfNeeded(prefs, loadAppConfig(prefs).globalMemory)
 

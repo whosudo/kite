@@ -1,11 +1,13 @@
 package com.example.myapp.agent
 
-import com.example.myapp.ApiProtocol
+import com.example.myapp.ApiProvider
 import com.example.myapp.ChatMessage
+import com.example.myapp.KeyAttempt
 import com.example.myapp.RawStreamResult
 import com.example.myapp.ThinkingMode
 import com.example.myapp.gson
 import com.example.myapp.streamChatCompletion
+import com.example.myapp.withKeyRotation
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,16 +17,14 @@ import kotlinx.coroutines.withContext
 // ═══════════════════════════════════════════════════
 
 class AgentEngine(
-    private val baseUrl: String,
-    private val apiKey: String,
+    /** 整个供应商（含多密钥与轮换策略）——轮换在引擎内部完成，调用方不必关心用哪条 key。 */
+    private val provider: ApiProvider,
     private val model: String,
     tools: List<Tool>,
     private val ctx: ToolContext,
     private val approvalPolicy: ApprovalPolicy,
     private val maxRounds: Int,
-    private val prefs: android.content.SharedPreferences?,
-    /** 供应商使用的线协议。三种协议都已支持工具调用，因此这里不做协议门控。 */
-    private val protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+    private val prefs: android.content.SharedPreferences?
 ) {
     private val toolsByName: Map<String, Tool> = tools.associateBy { it.name }
     private val toolDefs = tools.map { it.toDefinition() }
@@ -60,15 +60,36 @@ class AgentEngine(
             round++
             onEvent(AgentEvent.RoundStarted(round))
 
-            val result = streamChatCompletion(
-                baseUrl = baseUrl, apiKey = apiKey, model = model,
-                apiMessages = apiMessages, tools = toolDefs,
-                temperature = temperature, topP = topP, maxTokens = maxTokens,
-                thinkingMode = thinkingMode,
-                onDelta = { c, r -> if (c.isNotEmpty() || r.isNotEmpty()) onEvent(AgentEvent.Delta(c, r)) },
-                prefs = prefs,
-                protocol = protocol
-            )
+            // 密钥轮换：401/403/429/5xx 时自动换下一条 key 重试（已在输出内容则不重试，避免半截重复）
+            var streamed = false
+            val attempt = withKeyRotation(provider) { key ->
+                val started = System.currentTimeMillis()
+                val r = streamChatCompletion(
+                    baseUrl = provider.baseUrl, apiKey = key, model = model,
+                    apiMessages = apiMessages, tools = toolDefs,
+                    temperature = temperature, topP = topP, maxTokens = maxTokens,
+                    thinkingMode = thinkingMode,
+                    onDelta = { c, rs ->
+                        if (c.isNotEmpty() || rs.isNotEmpty()) {
+                            streamed = true
+                            onEvent(AgentEvent.Delta(c, rs))
+                        }
+                    },
+                    prefs = prefs,
+                    protocol = provider.protocol
+                )
+                KeyAttempt(
+                    payload = r,
+                    success = r.error.isEmpty(),
+                    httpCode = r.httpCode,
+                    error = r.error,
+                    latencyMs = System.currentTimeMillis() - started,
+                    streamed = streamed,
+                    retryAfterSec = r.retryAfterSec
+                )
+            }
+            val result = attempt.payload
+                ?: RawStreamResult(error = attempt.error, httpCode = attempt.httpCode)
             if (result.error.isNotEmpty()) {
                 onEvent(AgentEvent.Failed(result.error))
                 return@withContext result

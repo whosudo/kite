@@ -76,7 +76,11 @@ data class AgentStreamResult(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = 0,
-    val finishReason: String = ""
+    val finishReason: String = "",
+    /** 失败时的 HTTP 状态码；**0 表示没拿到响应**（超时/网络异常）。用于密钥状态判定与轮换。 */
+    val httpCode: Int = 0,
+    /** 服务端 `Retry-After`（秒）。429 时优先采用它而不是自己算退避。 */
+    val retryAfterSec: Int? = null
 )
 
 /** 底层流式补全的单轮原始结果（供 AgentEngine 使用；同时携带文本、思考、工具调用与用量）。 */
@@ -88,7 +92,11 @@ data class RawStreamResult(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val totalTokens: Int = 0,
-    val error: String = ""
+    val error: String = "",
+    /** 失败时的 HTTP 状态码；**0 表示没拿到响应**（超时/网络异常）。用于密钥状态判定与轮换。 */
+    val httpCode: Int = 0,
+    /** 服务端 `Retry-After`（秒）。429 时优先采用它而不是自己算退避。 */
+    val retryAfterSec: Int? = null
 )
 
 data class TestResult(val model: String, val success: Boolean, val message: String, val latencyMs: Long = 0L)
