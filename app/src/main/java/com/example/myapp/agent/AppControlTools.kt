@@ -32,7 +32,7 @@ class ListPresetsTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val all = getAllRolePresets(ctx.prefs)
-        val cur = ctx.vm.sessions.find { it.id == ctx.sessionId }?.presetId ?: ""
+        val cur = ctx.store.sessions.find { it.id == ctx.sessionId }?.presetId ?: ""
         val txt = all.joinToString("\n") {
             "- [${if (it.isBuiltIn) "内置" else "自定义"}] id=${it.id} | ${it.name} | ${it.category} | ${it.description}"
         }
@@ -132,8 +132,8 @@ class DeletePresetTool : Tool {
         saveCustomPresets(ctx.prefs, custom.filter { it.id != id })
         // 若当前会话正在使用该预设，清空引用
         withContext(Dispatchers.Main) {
-            ctx.vm.sessions.find { it.id == ctx.sessionId }?.let {
-                if (it.presetId == id) { it.presetId = ""; ctx.vm.saveAll() }
+            ctx.store.sessions.find { it.id == ctx.sessionId }?.let {
+                if (it.presetId == id) { it.presetId = ""; ctx.store.saveAll() }
             }
         }
         return ToolResult("已删除自定义预设「${target.name}」。", true, "删除「${target.name}」")
@@ -158,7 +158,7 @@ class ApplyPresetTool : Tool {
         val p = all.firstOrNull { it.id == key } ?: all.firstOrNull { it.name == key }
             ?: return ToolResult("未找到预设「$key」。", false, "未找到")
         withContext(Dispatchers.Main) {
-            ctx.vm.sessions.find { it.id == ctx.sessionId }?.let { it.presetId = p.id; ctx.vm.saveAll() }
+            ctx.store.sessions.find { it.id == ctx.sessionId }?.let { it.presetId = p.id; ctx.store.saveAll() }
         }
         return ToolResult("已将当前会话预设切换为「${p.name}」。新人设将在下一条消息生效。", true, "应用「${p.name}」")
     }
@@ -273,9 +273,9 @@ class ListProvidersTool : Tool {
     override val parameters = mapOf("type" to "object", "properties" to emptyMap<String, Any>())
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val provs = ctx.vm.providers.toList()
-        val pIdx = ctx.vm.providerIndexState.value
-        val mIdx = ctx.vm.modelIndexState.value
+        val provs = ctx.store.providers.toList()
+        val pIdx = ctx.store.providerIndexState.value
+        val mIdx = ctx.store.modelIndexState.value
         if (provs.isEmpty()) return ToolResult("尚未配置任何供应商。", true, "无供应商")
         val txt = provs.mapIndexed { i, p ->
             val models = p.models.mapIndexed { j, m ->
@@ -316,10 +316,10 @@ class TestModelTool : Tool {
     )
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val pIdx = args.intOrNull("provider_index") ?: ctx.vm.providerIndexState.value
-        val prov = ctx.vm.providers.getOrNull(pIdx)
+        val pIdx = args.intOrNull("provider_index") ?: ctx.store.providerIndexState.value
+        val prov = ctx.store.providers.getOrNull(pIdx)
             ?: return ToolResult("供应商序号 $pIdx 不存在。", false, "无供应商")
-        val model = args.str("model") ?: prov.models.getOrNull(ctx.vm.modelIndexState.value) ?: prov.models.firstOrNull() ?: ""
+        val model = args.str("model") ?: prov.models.getOrNull(ctx.store.modelIndexState.value) ?: prov.models.firstOrNull() ?: ""
         if (model.isEmpty()) return ToolResult("该供应商没有可测试的模型。", false, "无模型")
         val r = testModel(prov.baseUrl, prov.pickKey(), model, prov.protocol)
         val status = if (r.success) "✅ 可用" else "❌ 不可用"
@@ -344,7 +344,7 @@ class SwitchModelTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val model = args.str("model") ?: return ToolResult("缺少 model 参数", false, "参数错误")
-        val provs = ctx.vm.providers.toList()
+        val provs = ctx.store.providers.toList()
         if (provs.isEmpty()) return ToolResult("尚未配置任何供应商。", false, "无供应商")
 
         val providerArg = args.str("provider")
@@ -359,7 +359,7 @@ class SwitchModelTool : Tool {
                 ?: provs[pIdx].models.indexOfFirst { it.contains(model, true) }
         } else {
             // 先在当前供应商找，再全局找
-            val curP = ctx.vm.providerIndexState.value
+            val curP = ctx.store.providerIndexState.value
             val inCur = provs.getOrNull(curP)?.models?.indexOfFirst { it == model || it.contains(model, true) } ?: -1
             if (inCur >= 0) { pIdx = curP; mIdx = inCur }
             else {
@@ -371,9 +371,9 @@ class SwitchModelTool : Tool {
         }
         if (pIdx < 0 || mIdx < 0) return ToolResult("在已配置的供应商中未找到模型「$model」。可先用 list_providers_and_models 查看。", false, "未找到")
         withContext(Dispatchers.Main) {
-            ctx.vm.providerIndexState.value = pIdx
-            ctx.vm.modelIndexState.value = mIdx
-            ctx.vm.saveAll()
+            ctx.store.providerIndexState.value = pIdx
+            ctx.store.modelIndexState.value = mIdx
+            ctx.store.saveAll()
         }
         val finalModel = provs[pIdx].models.getOrNull(mIdx)
             ?: return ToolResult(
@@ -414,8 +414,8 @@ class AddProviderTool : Tool {
             else -> emptyList()
         }
         withContext(Dispatchers.Main) {
-            ctx.vm.providers.add(ApiProvider(name = name, baseUrl = baseUrl.trimEnd('/'), apiKey = apiKey, models = models))
-            ctx.vm.saveAll()
+            ctx.store.providers.add(ApiProvider(name = name, baseUrl = baseUrl.trimEnd('/'), apiKey = apiKey, models = models))
+            ctx.store.saveAll()
         }
         return ToolResult("已添加供应商「$name」，模型：${models.joinToString().ifEmpty { "（无）" }}。", true, "添加供应商「$name」")
     }
@@ -442,7 +442,7 @@ class SetSessionParamsTool : Tool {
     )
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val session = ctx.vm.sessions.find { it.id == ctx.sessionId }
+        val session = ctx.store.sessions.find { it.id == ctx.sessionId }
             ?: return ToolResult("找不到当前会话。", false, "无会话")
         val changes = mutableListOf<String>()
         withContext(Dispatchers.Main) {
@@ -458,7 +458,7 @@ class SetSessionParamsTool : Tool {
                 }
                 session.thinkingMode = mode; changes.add("思考=${mode.label}")
             }
-            ctx.vm.saveAll()
+            ctx.store.saveAll()
         }
         if (changes.isEmpty()) return ToolResult("未提供任何要修改的参数。", false, "无改动")
         return ToolResult("已更新会话参数：${changes.joinToString("，")}。", true, changes.joinToString("，"))

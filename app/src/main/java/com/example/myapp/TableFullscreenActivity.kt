@@ -35,14 +35,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.myapp.ui.markdown.markwonInstance
+import com.example.myapp.ui.markdown.normalizeLatexDelimiters
 import com.example.myapp.ui.theme.MyAppTheme
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import io.noties.markwon.Markwon
-import io.noties.markwon.ext.latex.JLatexMathPlugin
-import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
-import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
-import io.noties.markwon.linkify.LinkifyPlugin
 
 class TableFullscreenActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,7 +55,10 @@ class TableFullscreenActivity : ComponentActivity() {
             }
         } ?: emptyList()
         val rowsJson = intent.getStringExtra("rows") ?: "[]"
-        val rows: List<List<String>> = Gson().fromJson(rowsJson, object : TypeToken<List<List<String>>>() {}.type)
+        // 兜底：extras 里的 JSON 坏掉时显示空表，而不是整个 Activity 崩掉
+        val rows: List<List<String>> = try {
+            Gson().fromJson(rowsJson, object : TypeToken<List<List<String>>>() {}.type) ?: emptyList()
+        } catch (_: Exception) { emptyList() }
 
         val prefs = getSharedPreferences("ai_chat_data", MODE_PRIVATE)
         val appConfig = loadAppConfig(prefs)
@@ -205,18 +205,9 @@ fun SelectableMarkdownCell(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val markwon = remember {
-        Markwon.builder(context)
-            .usePlugin(StrikethroughPlugin.create())
-            .usePlugin(LinkifyPlugin.create())
-            // inline 解析器：inlinesEnabled 依赖它，缺失会使 build() 抛异常、Markdown 回退为原始文本。
-            .usePlugin(MarkwonInlineParserPlugin.create())
-            .usePlugin(JLatexMathPlugin.create(18f) { builder ->
-                builder.inlinesEnabled(true)
-                builder.blocksEnabled(true)
-            })
-            .build()
-    }
+    // 复用 Screens.kt 那份共享实例：这里曾经自建了一份一模一样的 Markwon，
+    // 两处配置一旦漂移（例如插件注册顺序），症状是"全屏表格里公式不渲染"而聊天里正常。
+    val markwon = remember { markwonInstance(context) }
     val normalizedMarkdown = remember(markdown) { normalizeLatexDelimiters(markdown) }
     AndroidView(
         factory = {
@@ -231,7 +222,7 @@ fun SelectableMarkdownCell(
         },
         update = { tv ->
             tv.setTextColor(color.toArgb())
-            // 与 Screens.kt 同理：必须走 markwon.setMarkdown，否则 JLatexMathPlugin 的
+            // 必须走 markwon.setMarkdown，否则 JLatexMathPlugin 的
             // beforeSetText / afterSetText 钩子不触发，公式会永远停在"原始 LaTeX 源码"的占位状态。
             if (tv.tag != normalizedMarkdown) {
                 tv.tag = normalizedMarkdown

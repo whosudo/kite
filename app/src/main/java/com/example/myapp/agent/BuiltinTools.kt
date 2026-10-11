@@ -106,7 +106,7 @@ class ReadDocumentTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val name = args.strOrEmpty("name").trim()
-        val session = ctx.vm.sessions.find { it.id == ctx.sessionId }
+        val session = ctx.store.sessions.find { it.id == ctx.sessionId }
         val docs = session?.messages
             ?.flatMap { it.attachments }
             ?.filter { !it.isImage && it.contentForApi.isNotBlank() }
@@ -129,7 +129,14 @@ class ReadDocumentTool : Tool {
 
 // ── 表达式求值器（递归下降） ────────────────────────────
 
-private class ExprEval(private val s: String) {
+/**
+ * 计算器工具的表达式求值器。
+ *
+ * internal 而不是 private：这是 33 个工具里唯一带算法复杂度的模块（优先级、右结合幂、
+ * 函数表、错误恢复），而"算错一个数"在聊天界面里极难被发现。做成 internal 后由
+ * `app/src/test/` 的 JVM 单测直接覆盖。
+ */
+internal class ExprEval(private val s: String) {
     private var pos = 0
 
     fun parse(): Double {

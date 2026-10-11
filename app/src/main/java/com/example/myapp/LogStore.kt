@@ -1,6 +1,7 @@
 package com.example.myapp
 
 import android.content.SharedPreferences
+import com.example.myapp.data.PrefsKeys
 import com.google.gson.reflect.TypeToken
 
 // ═══════════════════════ 日志系统 ═══════════════════════
@@ -17,7 +18,7 @@ data class LogEntry(
 /** 全局日志存储（单例，线程安全） */
 object LogStore {
     private const val MAX_LOGS = 500
-    private const val PREFS_KEY = "app_logs"
+    private val PREFS_KEY get() = PrefsKeys.APP_LOGS
     private val _logs = java.util.concurrent.CopyOnWriteArrayList<LogEntry>()
     val logs: List<LogEntry> get() = _logs.toList()
 

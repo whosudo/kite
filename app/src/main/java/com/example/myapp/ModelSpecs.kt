@@ -37,11 +37,6 @@ fun specFor(modelId: String): ModelMeta? {
     return null
 }
 
-/** 内置规格库的完整条目数（供 UI 显示「已自动识别 N 个模型」之类提示）。 */
-// 用 getter 而非 `= SPEC_TABLE.size`：Kotlin 顶层属性按文件顺序初始化，
-// 而 SPEC_TABLE 声明在本行之后，直接初始化会报 "must be initialized"。
-val modelSpecCount: Int get() = SPEC_TABLE.size
-
 // ─────────────────────────────────────────────────────────────────────
 // 内部实现（声明顺序：函数 → 常量 → 表，Kotlin 顶层属性按文件顺序初始化）
 // ─────────────────────────────────────────────────────────────────────

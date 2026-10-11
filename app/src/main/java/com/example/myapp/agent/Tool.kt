@@ -2,7 +2,7 @@ package com.example.myapp.agent
 
 import android.content.SharedPreferences
 import com.example.myapp.AppConfig
-import com.example.myapp.ChatViewModel
+import com.example.myapp.ChatCoreStore
 import com.example.myapp.SearchConfig
 import com.example.myapp.ToolDefinition
 import com.example.myapp.ToolFunctionDef
@@ -62,13 +62,16 @@ data class ToolResult(
  * 工具执行上下文：让 app-control 工具安全访问 app 状态。
  * 纯计算/联网工具可忽略与 app 状态相关的字段。
  *
- * 线程约定：工具在 IO 线程执行。凡是修改 Compose 状态（vm.* / appConfig）
+ * 线程约定：工具在 IO 线程执行。凡是修改 Compose 状态（store.* / appConfig）
  * 的操作，工具内部必须切到主线程（withContext(Dispatchers.Main)）。
  * 读取 SharedPreferences（预设等）无此限制。
+ *
+ * [store] 是 [ChatCoreStore] 接口而非 `ChatViewModel` 具体类——这样 agent 层不再
+ * 反向依赖 UI 层，测试里可传纯内存假件（见 `ChatCoreStore` 的注释）。
  */
 class ToolContext(
     val prefs: SharedPreferences,
-    val vm: ChatViewModel,
+    val store: ChatCoreStore,
     val sessionId: String,
     val searchConfig: SearchConfig,
     /** 读取当前 AppConfig（主题/外观），主线程调用。 */

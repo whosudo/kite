@@ -184,7 +184,7 @@ private fun buildBody(
 
 // ─── 非流式整体解析 ────────────────────────────────
 
-private fun parseAnthropicFull(json: String): RawStreamResult {
+internal fun parseAnthropicFull(json: String): RawStreamResult {
     val root = JsonParser.parseString(json).asJsonObject
     val text = StringBuilder()
     val reasoning = StringBuilder()
@@ -219,7 +219,7 @@ private fun parseAnthropicFull(json: String): RawStreamResult {
     )
 }
 
-private fun parseResponsesFull(json: String): RawStreamResult {
+internal fun parseResponsesFull(json: String): RawStreamResult {
     val root = JsonParser.parseString(json).asJsonObject
     val text = StringBuilder()
     val reasoning = StringBuilder()
@@ -261,21 +261,26 @@ private fun parseResponsesFull(json: String): RawStreamResult {
     )
 }
 
-private fun parseFull(protocol: ApiProtocol, json: String): RawStreamResult =
+internal fun parseFull(protocol: ApiProtocol, json: String): RawStreamResult =
     when (protocol) {
         ApiProtocol.ANTHROPIC_MESSAGES -> parseAnthropicFull(json)
         else -> parseResponsesFull(json)
     }
 
 // ─── 流式增量解析状态 ──────────────────────────────
+//
+// 下面这些解析函数刻意是 internal 而不是 private：协议层的字段路径（事件名、JSON 路径、
+// 用量累积口径）一旦理解错，症状是"token 统计永远走估算"或"工具调用参数拼不全"这类
+// 极难在真机上定位的问题。做成 internal 后就能被 app/src/test/ 的 JVM 单测直接覆盖，
+// 不需要设备、不需要真实密钥、也不需要 Python 复刻脚本。
 
 /** 流式过程中累积的工具调用槽（Anthropic 与 Responses 的参数都是分片下发的）。 */
-private class ToolSlot(val id: String, val name: String) {
+internal class ToolSlot(val id: String, val name: String) {
     val args = StringBuilder()
     fun toToolCall() = ToolCall(id = id, function = ToolCallFunction(name = name, arguments = args.toString().ifBlank { "{}" }))
 }
 
-private class StreamState {
+internal class StreamState {
     val text = StringBuilder()
     val reasoning = StringBuilder()
     val slots = mutableListOf<ToolSlot>()
@@ -296,9 +301,9 @@ private class StreamState {
 }
 
 /** 一条 SSE data 载荷的解析结果：要发给 UI 的增量。 */
-private class Delta(val content: String = "", val reasoning: String = "")
+internal class Delta(val content: String = "", val reasoning: String = "")
 
-private fun handleAnthropicData(data: String, st: StreamState): Delta {
+internal fun handleAnthropicData(data: String, st: StreamState): Delta {
     val root = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: return Delta()
     when (root.str("type")) {
         "message_start" -> root.obj("message")?.obj("usage")?.let {
@@ -365,7 +370,7 @@ private fun handleAnthropicData(data: String, st: StreamState): Delta {
     return Delta()
 }
 
-private fun handleResponsesData(data: String, st: StreamState): Delta {
+internal fun handleResponsesData(data: String, st: StreamState): Delta {
     if (data == "[DONE]") return Delta()
     val root = runCatching { JsonParser.parseString(data).asJsonObject }.getOrNull() ?: return Delta()
     when (root.str("type")) {
@@ -406,7 +411,7 @@ private fun handleResponsesData(data: String, st: StreamState): Delta {
     return Delta()
 }
 
-private fun handleData(protocol: ApiProtocol, data: String, st: StreamState): Delta =
+internal fun handleData(protocol: ApiProtocol, data: String, st: StreamState): Delta =
     when (protocol) {
         ApiProtocol.ANTHROPIC_MESSAGES -> handleAnthropicData(data, st)
         else -> handleResponsesData(data, st)
@@ -861,11 +866,17 @@ internal suspend fun protocolChatStreamWithTools(
     val st = StreamState()
     var response: okhttp3.Response? = null
     var failure = ""
+    // 失败时必须把状态码带给上层：KeyRotationPolicy.classify(0) 会判成 TRANSIENT，
+    // 于是 401/403 不会标 INVALID、429 也不吃 Retry-After，密钥轮换实际失效。
+    var failCode = 0
+    var failRetryAfter: Int? = null
     try {
         response = protoClient.newCall(protocolRequest(protocol, url, apiKey, body, true)).execute()
         if (!response.isSuccessful) {
             val err = response.body?.string() ?: ""
             failure = "HTTP ${response.code}: ${err.take(200)}"
+            failCode = response.code
+            failRetryAfter = response.header("Retry-After")?.trim()?.toIntOrNull()
         } else {
             val reader = response.body?.byteStream()?.bufferedReader()
             if (reader == null) {
@@ -899,11 +910,17 @@ internal suspend fun protocolChatStreamWithTools(
     if (failure.isBlank() && empty) {
         prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "protocolTools", request = "流式无内容，回退非流式 ($model)"), it) }
         val full = protocolChatOnceWithTools(protocol, baseUrl, apiKey, model, apiMessages, tools, temperature, topP, maxTokens, prefs)
-        return@withContext if (full.error.isBlank()) full else streamed
+        // 回退结果优先：它带着 HTTP 状态码与 Retry-After，而 streamed 的 httpCode 恒为 0，
+        // 会让上层把 401/429 误判成"没拿到响应"（TRANSIENT），密钥轮换就此失效。
+        return@withContext full
     }
     if (failure.isNotBlank() && empty) {
         prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolTools", request = "POST $url ($model)", error = failure), it) }
-        return@withContext RawStreamResult(error = failure)
+        return@withContext RawStreamResult(
+            error = failure,
+            httpCode = failCode,
+            retryAfterSec = failRetryAfter
+        )
     }
     prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "protocolTools", request = "POST $url ($model)", response = "content=${streamed.content.length}, tools=${streamed.toolCalls.size}, finish=${streamed.finishReason}"), it) }
     streamed

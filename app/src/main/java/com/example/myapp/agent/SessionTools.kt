@@ -2,22 +2,21 @@ package com.example.myapp.agent
 
 import com.example.myapp.ChatMessage
 import com.example.myapp.ChatSession
+import com.example.myapp.buildAgentNewSession
 import com.example.myapp.findRolePresetById
-import com.example.myapp.generateId
-import com.example.myapp.getAllRolePresets
-import com.example.myapp.loadDefaultPresetId
-import com.example.myapp.loadDefaultSessionSettings
+import com.example.myapp.formatAbsoluteTime
+import com.example.myapp.openingLineForNewSession
 import com.google.gson.JsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 // ═══════════════════════════════════════════════════
 //  会话管控工具：让模型按需 增/删/查/改 侧边栏会话（含内容）
-//  经 ctx.vm.sessions 操作；一切写改切主线程 + vm.saveAll()
+//  经 ctx.store.sessions 操作；一切写改切主线程 + vm.saveAll()
 // ═══════════════════════════════════════════════════
 
-private fun fmtTime(ts: Long): String =
-    java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ts))
+// 时间格式化见 DisplayFormat.kt 的 formatAbsoluteTime（原先这里是私有的 fmtTime，
+// 用 SimpleDateFormat 直接格式化；搬去与相对时间同处，避免格式散在各处各自演化）。
 
 private fun ChatSession.oneLine(current: String, prefs: android.content.SharedPreferences): String {
     val presetName = findRolePresetById(prefs, presetId)?.name ?: ""
@@ -26,7 +25,7 @@ private fun ChatSession.oneLine(current: String, prefs: android.content.SharedPr
         if (pinned) append("📌 ")
     }
     val preset = if (presetName.isNotEmpty()) " | 预设:$presetName" else ""
-    return "- ${flags}id=$id | 「$title」 | ${messages.size}条 | ${fmtTime(updatedAt)}$preset"
+    return "- ${flags}id=$id | 「$title」 | ${messages.size}条 | ${formatAbsoluteTime(updatedAt)}$preset"
 }
 
 /** 列出全部会话。 */
@@ -38,7 +37,7 @@ class ListSessionsTool : Tool {
     override val parameters = mapOf("type" to "object", "properties" to emptyMap<String, Any>())
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val list = ctx.vm.sessions.toList()
+        val list = ctx.store.sessions.toList()
         if (list.isEmpty()) return ToolResult("没有任何会话。", true, "0 个会话")
         val txt = list.joinToString("\n") { it.oneLine(ctx.sessionId, ctx.prefs) }
         return ToolResult("全部会话（${list.size}）：\n$txt", true, "列出 ${list.size} 个会话")
@@ -62,7 +61,7 @@ class ReadSessionTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val id = args.str("id") ?: ctx.sessionId
-        val session = ctx.vm.sessions.find { it.id == id }
+        val session = ctx.store.sessions.find { it.id == id }
             ?: return ToolResult("未找到会话 id=$id。", false, "未找到")
         val all = session.messages.toList()
         if (all.isEmpty()) return ToolResult("会话「${session.title}」没有消息。", true, "空会话")
@@ -101,7 +100,7 @@ class SearchSessionsTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val q = args.str("query") ?: return ToolResult("缺少 query 参数", false, "参数错误")
-        val hits = ctx.vm.sessions.filter { s ->
+        val hits = ctx.store.sessions.filter { s ->
             s.title.contains(q, ignoreCase = true) ||
                 s.messages.any { it.content.contains(q, ignoreCase = true) }
         }
@@ -133,24 +132,13 @@ class CreateSessionTool : Tool {
         val activate = args.boolOrNull("activate") ?: false
         var newId = ""
         withContext(Dispatchers.Main) {
-            val ds = loadDefaultSessionSettings(ctx.prefs)
-            val pid = if (presetArg != null) {
-                val all = getAllRolePresets(ctx.prefs)
-                all.firstOrNull { it.id == presetArg }?.id
-                    ?: all.firstOrNull { it.name == presetArg }?.id
-                    ?: loadDefaultPresetId(ctx.prefs)
-            } else loadDefaultPresetId(ctx.prefs)
-            val new = ChatSession(
-                id = generateId(), title = title,
-                temperature = ds.temperature, maxTokens = ds.maxTokens,
-                includeSystemTime = ds.includeSystemTime, presetId = pid,
-                sessionSettings = ds
-            )
-            val opening = findRolePresetById(ctx.prefs, pid)?.effectiveOpeningLines()?.randomOrNull()
-            if (!opening.isNullOrEmpty()) new.messages.add(ChatMessage(role = "assistant", content = opening))
-            ctx.vm.sessions.add(0, new)
-            if (activate) ctx.vm.activeSessionIdState.value = new.id
-            ctx.vm.saveAll()
+            val new = buildAgentNewSession(ctx.prefs, title = title, presetArg = presetArg)
+            openingLineForNewSession(ctx.prefs, new.presetId)?.let {
+                new.messages.add(it)
+            }
+            ctx.store.sessions.add(0, new)
+            if (activate) ctx.store.activeSessionIdState.value = new.id
+            ctx.store.saveAll()
             newId = new.id
         }
         return ToolResult(
@@ -174,13 +162,13 @@ class SwitchSessionTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val key = args.str("id") ?: return ToolResult("缺少 id 参数", false, "参数错误")
-        val s = ctx.vm.sessions.find { it.id == key }
-            ?: ctx.vm.sessions.find { it.title == key }
-            ?: ctx.vm.sessions.firstOrNull { it.title.contains(key, ignoreCase = true) }
+        val s = ctx.store.sessions.find { it.id == key }
+            ?: ctx.store.sessions.find { it.title == key }
+            ?: ctx.store.sessions.firstOrNull { it.title.contains(key, ignoreCase = true) }
             ?: return ToolResult("未找到会话「$key」。", false, "未找到")
         withContext(Dispatchers.Main) {
-            ctx.vm.activeSessionIdState.value = s.id
-            ctx.vm.saveAll()
+            ctx.store.activeSessionIdState.value = s.id
+            ctx.store.saveAll()
         }
         return ToolResult("已切换到会话「${s.title}」。", true, "切换→${s.title}")
     }
@@ -204,12 +192,12 @@ class RenameSessionTool : Tool {
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val title = args.str("title") ?: return ToolResult("缺少 title 参数", false, "参数错误")
         val id = args.str("id") ?: ctx.sessionId
-        val session = ctx.vm.sessions.find { it.id == id }
+        val session = ctx.store.sessions.find { it.id == id }
             ?: return ToolResult("未找到会话 id=$id。", false, "未找到")
         withContext(Dispatchers.Main) {
             session.title = title
             session.updatedAt = System.currentTimeMillis()
-            ctx.vm.saveAll()
+            ctx.store.saveAll()
         }
         return ToolResult("已将会话重命名为「$title」。", true, "重命名→$title")
     }
@@ -232,14 +220,14 @@ class PinSessionTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val id = args.str("id") ?: ctx.sessionId
-        val session = ctx.vm.sessions.find { it.id == id }
+        val session = ctx.store.sessions.find { it.id == id }
             ?: return ToolResult("未找到会话 id=$id。", false, "未找到")
         var nowPinned = false
         withContext(Dispatchers.Main) {
             val target = args.boolOrNull("pinned") ?: !session.pinned
             session.pinned = target
             nowPinned = target
-            ctx.vm.saveAll()
+            ctx.store.saveAll()
         }
         return ToolResult(
             "已${if (nowPinned) "置顶" else "取消置顶"}会话「${session.title}」。", true,
@@ -263,15 +251,15 @@ class DeleteSessionTool : Tool {
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val id = args.str("id") ?: return ToolResult("缺少 id 参数", false, "参数错误")
         if (id == ctx.sessionId) return ToolResult("不能删除当前正在对话的会话。", false, "拒绝")
-        val target = ctx.vm.sessions.find { it.id == id }
+        val target = ctx.store.sessions.find { it.id == id }
             ?: return ToolResult("未找到会话 id=$id。", false, "未找到")
         val name = target.title
         withContext(Dispatchers.Main) {
-            ctx.vm.sessions.removeAll { it.id == id }
-            if (ctx.vm.activeSessionIdState.value == id) {
-                ctx.vm.activeSessionIdState.value = ctx.vm.sessions.firstOrNull()?.id ?: ""
+            ctx.store.sessions.removeAll { it.id == id }
+            if (ctx.store.activeSessionIdState.value == id) {
+                ctx.store.activeSessionIdState.value = ctx.store.sessions.firstOrNull()?.id ?: ""
             }
-            ctx.vm.saveAll()
+            ctx.store.saveAll()
         }
         return ToolResult("已删除会话「$name」。", true, "删除「$name」")
     }
@@ -297,7 +285,7 @@ class EditSessionMessageTool : Tool {
         val index = args.intOrNull("index") ?: return ToolResult("缺少 index 参数", false, "参数错误")
         val content = args.str("content") ?: return ToolResult("缺少 content 参数", false, "参数错误")
         val id = args.str("id") ?: ctx.sessionId
-        val session = ctx.vm.sessions.find { it.id == id }
+        val session = ctx.store.sessions.find { it.id == id }
             ?: return ToolResult("未找到会话 id=$id。", false, "未找到")
         if (index < 0 || index >= session.messages.size) {
             return ToolResult("序号 $index 越界（该会话共 ${session.messages.size} 条）。", false, "越界")
@@ -308,7 +296,7 @@ class EditSessionMessageTool : Tool {
         withContext(Dispatchers.Main) {
             session.messages[index] = session.messages[index].copy(content = content)
             session.updatedAt = System.currentTimeMillis()
-            ctx.vm.saveAll()
+            ctx.store.saveAll()
         }
         return ToolResult("已修改会话「${session.title}」第 $index 条消息。", true, "改 #$index")
     }
@@ -332,7 +320,7 @@ class DeleteSessionMessageTool : Tool {
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val index = args.intOrNull("index") ?: return ToolResult("缺少 index 参数", false, "参数错误")
         val id = args.str("id") ?: ctx.sessionId
-        val session = ctx.vm.sessions.find { it.id == id }
+        val session = ctx.store.sessions.find { it.id == id }
             ?: return ToolResult("未找到会话 id=$id。", false, "未找到")
         if (index < 0 || index >= session.messages.size) {
             return ToolResult("序号 $index 越界（该会话共 ${session.messages.size} 条）。", false, "越界")
@@ -343,7 +331,7 @@ class DeleteSessionMessageTool : Tool {
         withContext(Dispatchers.Main) {
             session.messages.removeAt(index)
             session.updatedAt = System.currentTimeMillis()
-            ctx.vm.saveAll()
+            ctx.store.saveAll()
         }
         return ToolResult("已删除会话「${session.title}」第 $index 条消息。", true, "删 #$index")
     }

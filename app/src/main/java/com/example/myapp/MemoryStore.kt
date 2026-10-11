@@ -1,6 +1,7 @@
 package com.example.myapp
 
 import android.content.SharedPreferences
+import com.example.myapp.data.PrefsKeys
 import com.google.gson.reflect.TypeToken
 
 // ═══════════════════════ 结构化主动记忆库 ═══════════════════════
@@ -16,8 +17,19 @@ data class MemoryItem(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-private const val MEMORY_KEY = "memory_store"
-private const val MEMORY_MIGRATED_KEY = "memory_migrated"
+// key 常量统一登记在 data/PrefsKeys.kt
+private val MEMORY_KEY get() = PrefsKeys.MEMORY_STORE
+private val MEMORY_MIGRATED_KEY get() = PrefsKeys.MEMORY_MIGRATED
+
+/**
+ * 串行化「读—改—写」的锁。
+ *
+ * 记忆的写入方横跨两个线程：关键词自动提炼在主线程（Screens.kt），
+ * 而 5 个记忆工具跑在 AgentEngine 的 `Dispatchers.IO` 里。两边同时改就是
+ * 后写覆盖先写——用户会发现"明明记过的事又问我一遍"。
+ * 这些操作都是低频的用户级动作，用一把粗粒度锁足够，也比引 Mutex 简单。
+ */
+private val memoryLock = Any()
 
 fun loadMemory(prefs: SharedPreferences): List<MemoryItem> {
     val json = prefs.getString(MEMORY_KEY, null) ?: return emptyList()
@@ -42,7 +54,7 @@ private fun normalizeMem(s: String): String =
     s.trim().lowercase().replace(Regex("\\s+"), " ")
 
 /** 新增一条记忆（按规范化文本去重）；成功返回新条目，重复/空则返回 null。 */
-fun addMemory(prefs: SharedPreferences, content: String, category: String = ""): MemoryItem? {
+fun addMemory(prefs: SharedPreferences, content: String, category: String = ""): MemoryItem? = synchronized(memoryLock) {
     val text = content.trim()
     if (text.isEmpty()) return null
     val items = loadMemory(prefs).toMutableList()
@@ -51,11 +63,11 @@ fun addMemory(prefs: SharedPreferences, content: String, category: String = ""):
     val item = MemoryItem(id = newMemId(), content = text, category = category.trim())
     items.add(item)
     saveMemory(prefs, items)
-    return item
+    item
 }
 
 /** 按 id 更新记忆的正文/分类；成功返回 true。 */
-fun updateMemory(prefs: SharedPreferences, id: String, content: String?, category: String?): Boolean {
+fun updateMemory(prefs: SharedPreferences, id: String, content: String?, category: String?): Boolean = synchronized(memoryLock) {
     val items = loadMemory(prefs).toMutableList()
     val idx = items.indexOfFirst { it.id == id }
     if (idx < 0) return false
@@ -64,15 +76,15 @@ fun updateMemory(prefs: SharedPreferences, id: String, content: String?, categor
     if (category != null) it = it.copy(category = category.trim())
     items[idx] = it.copy(updatedAt = System.currentTimeMillis())
     saveMemory(prefs, items)
-    return true
+    true
 }
 
 /** 按 id 删除记忆；成功返回被删条目，否则 null。 */
-fun deleteMemory(prefs: SharedPreferences, id: String): MemoryItem? {
+fun deleteMemory(prefs: SharedPreferences, id: String): MemoryItem? = synchronized(memoryLock) {
     val items = loadMemory(prefs)
     val target = items.firstOrNull { it.id == id } ?: return null
     saveMemory(prefs, items.filter { it.id != id })
-    return target
+    target
 }
 
 /** 关键词检索（正文或分类命中）；空查询返回全部。 */
@@ -85,7 +97,7 @@ fun searchMemory(prefs: SharedPreferences, query: String): List<MemoryItem> {
 }
 
 /** 首次把旧 globalMemory 按行拆分迁移为条目（幂等）。 */
-fun migrateGlobalMemoryIfNeeded(prefs: SharedPreferences, globalMemory: String) {
+fun migrateGlobalMemoryIfNeeded(prefs: SharedPreferences, globalMemory: String) = synchronized(memoryLock) {
     if (prefs.getBoolean(MEMORY_MIGRATED_KEY, false)) return
     if (globalMemory.isNotBlank() && loadMemory(prefs).isEmpty()) {
         val items = globalMemory.split("\n")

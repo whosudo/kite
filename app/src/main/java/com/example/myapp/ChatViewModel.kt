@@ -19,17 +19,18 @@ import kotlinx.coroutines.Job
  * UI 侧（ChatScreen）通过 `by vm.xxxState` 委托保持原有变量名与用法不变，
  * 从而在不改动大量调用点的前提下把状态所有权上移到 ViewModel。
  */
-class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
+class ChatViewModel(private val prefs: SharedPreferences) : ViewModel(), ChatCoreStore {
 
     val prefsRepo = PrefsRepository(prefs, viewModelScope)
 
     // ── 核心数据状态（供 ChatScreen 以 by 委托复用）──
-    val sessions: SnapshotStateList<ChatSession> = mutableStateListOf()
-    val providers: SnapshotStateList<ApiProvider> = mutableStateListOf()
+    // 同时实现 ChatCoreStore：agent 工具经该接口访问，从而不反向依赖本类
+    override val sessions: SnapshotStateList<ChatSession> = mutableStateListOf()
+    override val providers: SnapshotStateList<ApiProvider> = mutableStateListOf()
 
-    val activeSessionIdState = mutableStateOf("")
-    val providerIndexState = mutableStateOf(loadSelectedProviderIndex(prefs))
-    val modelIndexState = mutableStateOf(loadSelectedModelIndex(prefs))
+    override val activeSessionIdState = mutableStateOf("")
+    override val providerIndexState = mutableStateOf(loadSelectedProviderIndex(prefs))
+    override val modelIndexState = mutableStateOf(loadSelectedModelIndex(prefs))
     val isStreamingState = mutableStateOf(false)
     val streamingJobState = mutableStateOf<Job?>(null)
 
@@ -68,7 +69,7 @@ class ChatViewModel(private val prefs: SharedPreferences) : ViewModel() {
     }
 
     /** 立即持久化核心状态（停止流式/切会话/退出等关键节点）。 */
-    fun saveAll() = prefsRepo.saveNow { writeAll() }
+    override fun saveAll() = prefsRepo.saveNow { writeAll() }
 
     /** 防抖持久化（流式期间高频状态变更）。 */
     fun saveAllDebounced() = prefsRepo.saveDebounced("chat_core") { writeAll() }

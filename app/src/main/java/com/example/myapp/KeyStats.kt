@@ -1,6 +1,7 @@
 package com.example.myapp
 
 import android.content.SharedPreferences
+import com.example.myapp.data.PrefsKeys
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.util.concurrent.ConcurrentHashMap
@@ -33,7 +34,7 @@ data class KeyStat(
  * 就会把整块配置反复重写。也不进导出白名单——把别的机器上的"冷却状态"导入过来没有意义。
  */
 object KeyStats {
-    private const val PREF_KEY = "api_key_stats"
+    private val PREF_KEY get() = PrefsKeys.API_KEY_STATS
     private val gson = Gson()
     private var prefs: SharedPreferences? = null
     private val cache = ConcurrentHashMap<String, KeyStat>()

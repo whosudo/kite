@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
+import com.example.myapp.data.PrefsKeys
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
@@ -163,12 +164,9 @@ fun ApiProvider.clampMaxTokens(model: String, requested: Int): Int {
     return if (cap > 0 && requested > cap) cap else requested
 }
 
-/** 上下文窗口的紧凑标签：1024 进制，>=1M 显示 1M，否则显示 NK；0 表示未知返回空串。 */
-fun compactContextLabel(tokens: Int): String = when {
-    tokens <= 0 -> ""
-    tokens >= 1_048_576 -> "${tokens / 1_048_576}M"
-    else -> "${tokens / 1024}K"
-}
+// 上下文窗口的紧凑标签见 DisplayFormat.kt 的 compactContextLabel
+// （原先这里有一份整数除法的截断实现，与 ProviderSettings 的浮点版舍入不同，
+//  同一个 150 万的窗口会在一处显示 "1M"、另一处显示 "1.4M"，已合并）
 
 // ═══════════════════════ 聊天消息 ═══════════════════════
 
@@ -244,16 +242,16 @@ data class SessionSettings(
 val defaultSessionSettings = SessionSettings()
 
 fun loadDefaultSessionSettings(prefs: SharedPreferences): SessionSettings {
-    val json = prefs.getString("default_session_settings", null) ?: return defaultSessionSettings
+    val json = prefs.getString(PrefsKeys.DEFAULT_SESSION_SETTINGS, null) ?: return defaultSessionSettings
     return try { gson.fromJson(json, SessionSettings::class.java) } catch (_: Exception) { defaultSessionSettings }
 }
 
 fun saveDefaultSessionSettings(prefs: SharedPreferences, settings: SessionSettings) {
-    prefs.edit().putString("default_session_settings", gson.toJson(settings)).apply()
+    prefs.edit().putString(PrefsKeys.DEFAULT_SESSION_SETTINGS, gson.toJson(settings)).apply()
 }
 
 fun resetDefaultSessionSettings(prefs: SharedPreferences) {
-    prefs.edit().remove("default_session_settings").apply()
+    prefs.edit().remove(PrefsKeys.DEFAULT_SESSION_SETTINGS).apply()
 }
 
 // ═══════════════════════ 聊天会话 ═══════════════════════
@@ -287,12 +285,20 @@ class ChatSession(
     var sessionSettings by mutableStateOf(sessionSettings)
 }
 
+/**
+ * [ChatSession] 的序列化中转形态。
+ *
+ * 字段刻意声明为可空：**Gson 不认 Kotlin 的非空断言**，JSON 里缺某个字段时它会直接填 null。
+ * 早期版本把 `messages`/`id`/`title` 声明成非空，结果 `toSession()` 收到 null 就抛 NPE，
+ * 而 `loadSessions` 的 try/catch 会把它吞掉、静默退回"新建空白会话"——
+ * 用户看到的是全部对话消失且没有任何报错。可空 + 显式兜底才能让坏数据降级而不是团灭。
+ */
 data class ChatSessionDto(
-    val id: String,
-    val title: String,
-    val messages: List<ChatMessage>,
+    val id: String? = null,
+    val title: String? = null,
+    val messages: List<ChatMessage>? = null,
     val temperature: Float = 0.7f,
-    val thinkingMode: String = "OFF",
+    val thinkingMode: String? = null,
     val maxTokens: Int = 32768,
     val followupQuestions: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
@@ -300,7 +306,7 @@ data class ChatSessionDto(
     val pinned: Boolean = false,
     val includeSystemTime: Boolean = true,
     val presetId: String = "",
-    val sessionSettings: SessionSettings = defaultSessionSettings
+    val sessionSettings: SessionSettings? = null
 )
 
 fun ChatSession.toDto() = ChatSessionDto(
@@ -314,14 +320,17 @@ fun ChatSession.toDto() = ChatSessionDto(
 )
 
 fun ChatSessionDto.toSession() = ChatSession(
-    id = id, title = title, messages = messages,
+    // 兜底值与 ChatSession 的构造函数默认值保持一致，坏数据降级而不是抛异常
+    id = id ?: generateId(),
+    title = title ?: "新对话",
+    messages = messages ?: emptyList(),
     temperature = temperature,
-    thinkingMode = try { ThinkingMode.valueOf(thinkingMode) } catch (_: Exception) { ThinkingMode.OFF },
+    thinkingMode = try { ThinkingMode.valueOf(thinkingMode ?: "OFF") } catch (_: Exception) { ThinkingMode.OFF },
     maxTokens = maxTokens, followupQuestions = followupQuestions,
     createdAt = createdAt, updatedAt = updatedAt, pinned = pinned,
     includeSystemTime = includeSystemTime,
     presetId = presetId,
-    sessionSettings = sessionSettings
+    sessionSettings = sessionSettings ?: defaultSessionSettings
 )
 
 // ═══════════════════════ 角色预设模板系统 ═══════════════════════
@@ -1496,7 +1505,7 @@ private fun _LegacyPreset.toNew(): PresetTemplate {
 }
 
 fun loadCustomPresets(prefs: SharedPreferences): List<PresetTemplate> {
-    val json = prefs.getString("role_presets", null) ?: return emptyList()
+    val json = prefs.getString(PrefsKeys.ROLE_PRESETS, null) ?: return emptyList()
     return try {
         val type = object : TypeToken<List<_LegacyPreset>>() {}.type
         val list: List<_LegacyPreset> = gson.fromJson(json, type)
@@ -1505,7 +1514,7 @@ fun loadCustomPresets(prefs: SharedPreferences): List<PresetTemplate> {
 }
 
 fun saveCustomPresets(prefs: SharedPreferences, presets: List<PresetTemplate>) {
-    prefs.edit().putString("role_presets", gson.toJson(presets)).apply()
+    prefs.edit().putString(PrefsKeys.ROLE_PRESETS, gson.toJson(presets)).apply()
 }
 
 fun getAllRolePresets(prefs: SharedPreferences): List<PresetTemplate> {
@@ -1526,11 +1535,11 @@ fun copyBuiltInAsCustom(prefs: SharedPreferences, builtinId: String): PresetTemp
 }
 
 fun loadDefaultPresetId(prefs: SharedPreferences): String {
-    return prefs.getString("default_preset_id", "") ?: ""
+    return prefs.getString(PrefsKeys.DEFAULT_PRESET_ID, "") ?: ""
 }
 
 fun saveDefaultPresetId(prefs: SharedPreferences, presetId: String) {
-    prefs.edit().putString("default_preset_id", presetId).apply()
+    prefs.edit().putString(PrefsKeys.DEFAULT_PRESET_ID, presetId).apply()
 }
 
 /**

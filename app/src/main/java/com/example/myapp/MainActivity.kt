@@ -33,7 +33,15 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    ChatScreen(prefs = prefs, appConfig = appConfig, onAppConfigChange = { appConfig = it })
+                    ChatScreen(
+                        prefs = prefs,
+                        appConfig = appConfig,
+                        // 落盘收口在这里：调用方只管改状态，不再需要各自记得配对 saveAppConfig
+                        onAppConfigChange = { newCfg ->
+                            appConfig = newCfg
+                            saveAppConfig(prefs, newCfg)
+                        }
+                    )
                 }
             }
         }

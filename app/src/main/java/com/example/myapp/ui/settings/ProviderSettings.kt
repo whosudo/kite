@@ -121,10 +121,12 @@ import com.example.myapp.KeyStrategy
 import com.example.myapp.ModelInfo
 import com.example.myapp.ModelMeta
 import com.example.myapp.TestResult
+import com.example.myapp.compactContextLabel
 import com.example.myapp.effectiveKeys
 import com.example.myapp.KeyAttempt
 import com.example.myapp.fetchModels
 import com.example.myapp.fetchModelsAttempt
+import com.example.myapp.formatTimeAgo
 import com.example.myapp.hasAnyKey
 import com.example.myapp.metaOf
 import com.example.myapp.newKeyId
@@ -966,24 +968,8 @@ private fun ConfirmDialog(
     )
 }
 
-/** 相对时间，用于密钥的「最后使用 / 体检」小字。 */
-private fun relativeTime(ts: Long, now: Long): String {
-    val diff = now - ts
-    if (diff < 0) {
-        val ahead = -diff
-        return when {
-            ahead < 60_000 -> "稍后"
-            ahead < 3_600_000 -> "${ahead / 60_000} 分钟后"
-            else -> "${ahead / 3_600_000} 小时后"
-        }
-    }
-    return when {
-        diff < 60_000 -> "刚刚"
-        diff < 3_600_000 -> "${diff / 60_000} 分钟前"
-        diff < 86_400_000 -> "${diff / 3_600_000} 小时前"
-        else -> "${diff / 86_400_000} 天前"
-    }
-}
+/** 相对时间见 DisplayFormat.kt 的 formatTimeAgo（原先这里有一份带空格的私有实现，
+ *  与 SessionSidebar 的无空格版不一致，已合并）。 */
 
 private fun keyStatusColor(status: KeyStatus): Color = when (status) {
     KeyStatus.OK -> SuccessGreen
@@ -1387,18 +1373,8 @@ private fun TestSummaryBar(
     }
 }
 
-/** 上下文窗口短格式：1024 进制，>=1M 显示 1M，否则显示 NK。 */
-private fun formatContextWindow(tokens: Int): String {
-    if (tokens <= 0) return ""
-    val oneM = 1024 * 1024
-    return if (tokens >= oneM) {
-        val m = tokens.toDouble() / oneM
-        if (m % 1.0 == 0.0) "${m.toInt()}M" else String.format("%.1fM", m)
-    } else {
-        val k = tokens.toDouble() / 1024
-        if (k % 1.0 == 0.0) "${k.toInt()}K" else String.format("%.0fK", k)
-    }
-}
+/** 上下文窗口短格式见 DisplayFormat.kt 的 compactContextLabel（原先这里有一份浮点版，
+ *  与 Models.kt 的整数截断版舍入不同，已合并保留更精确的那套）。 */
 
 /** 小圆角徽章（10sp）。 */
 @Composable
@@ -1428,7 +1404,7 @@ private fun MetaBadge(text: String, tint: Color) {
 @Composable
 private fun ModelMetaBadges(meta: ModelMeta, enabled: Boolean) {
     val muting = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-    val contextLabel = formatContextWindow(meta.contextWindow)
+    val contextLabel = compactContextLabel(meta.contextWindow)
     val hasBadge = contextLabel.isNotEmpty() || meta.supportsVision || meta.supportsReasoning
     if (!hasBadge && enabled) return
 
@@ -1803,10 +1779,10 @@ private fun KeyRow(
 
     val detail = buildList {
         if (stat.latencyMs > 0) add("${stat.latencyMs}ms")
-        if (stat.lastCheckedAt > 0) add("体检 ${relativeTime(stat.lastCheckedAt, now)}")
-        if (stat.lastUsedAt > 0) add("最后使用 ${relativeTime(stat.lastUsedAt, now)}")
+        if (stat.lastCheckedAt > 0) add("体检 ${formatTimeAgo(stat.lastCheckedAt, now)}")
+        if (stat.lastUsedAt > 0) add("最后使用 ${formatTimeAgo(stat.lastUsedAt, now)}")
         if (stat.status == KeyStatus.COOLING && stat.cooldownUntil > now) {
-            add("冷却 ${relativeTime(stat.cooldownUntil, now)}")
+            add("冷却 ${formatTimeAgo(stat.cooldownUntil, now)}")
         }
         if (stat.successCount > 0 || stat.failCount > 0) {
             add("成功 ${stat.successCount} / 失败 ${stat.failCount}")
