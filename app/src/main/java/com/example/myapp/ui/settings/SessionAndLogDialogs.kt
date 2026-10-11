@@ -1,6 +1,5 @@
 package com.example.myapp.ui.settings
 
-import android.content.SharedPreferences
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
@@ -79,8 +78,8 @@ import com.example.myapp.copyImageToInternal
 //   LogViewerDialog      —— 请求日志查看（读 LogStore 单例）
 // 以及只服务这两个弹窗的私有子组件 SettingSliderWithInput / AvatarPicker / DetailSection。
 //
-// 已知待办：LogViewerDialog 直接拿 SharedPreferences 只为 LogStore.init(prefs)，
-// 属过渡状态（第 3 层把 LogStore 改为注入后收口）。
+// 本文件不依赖 SharedPreferences。日志单例 `LogStore` 是内存环形缓冲，
+// 唯一需要落盘的一步（"清空"）由调用方通过 onClearLogs 回调注入。
 
 // ═══════════════════════════════════════════════════
 //  会话设置弹窗
@@ -412,7 +411,7 @@ private fun AvatarPicker(label: String, path: String, onClick: () -> Unit) {
 
 @Composable
 fun LogViewerDialog(
-    prefs: SharedPreferences,
+    onClearLogs: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var logs by remember { mutableStateOf(LogStore.logs) }
@@ -444,7 +443,7 @@ fun LogViewerDialog(
                         modifier = Modifier.weight(1f))
                     Text("清空", fontSize = 13.sp, color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.clickable {
-                            LogStore.clear(prefs)
+                            onClearLogs()
                             logs = emptyList()
                         })
                     Spacer(Modifier.width(12.dp))

@@ -1,6 +1,5 @@
 package com.example.myapp.ui.chat
 
-import android.content.SharedPreferences
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,7 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.myapp.ChatSession
-import com.example.myapp.findRolePresetById
 import com.example.myapp.formatTimeAgo
 // ═══════════════════════ 会话侧边栏 ═══════════════════════
 //
@@ -77,7 +75,7 @@ import com.example.myapp.formatTimeAgo
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SessionSidebar(
-    prefs: SharedPreferences,
+    presetNames: Map<String, String>,
     sessions: List<ChatSession>,
     activeSessionId: String,
     onSessionClick: (String) -> Unit,
@@ -228,7 +226,7 @@ fun SessionSidebar(
                     pinnedSessions.forEach { session ->
                         SessionItem(
                             session = session,
-                            presetName = findRolePresetById(prefs, session.presetId)?.name ?: "",
+                            presetName = presetNames[session.presetId] ?: "",
                             isActive = session.id == activeSessionId,
                             isBatchMode = isBatchMode,
                             isChecked = session.id in batchDeleteIds,
@@ -252,7 +250,7 @@ fun SessionSidebar(
                     normalSessions.forEach { session ->
                         SessionItem(
                             session = session,
-                            presetName = findRolePresetById(prefs, session.presetId)?.name ?: "",
+                            presetName = presetNames[session.presetId] ?: "",
                             isActive = session.id == activeSessionId,
                             isBatchMode = isBatchMode,
                             isChecked = session.id in batchDeleteIds,

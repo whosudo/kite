@@ -3,7 +3,7 @@ package com.example.myapp.agent
 import com.example.myapp.ChatMessage
 import com.example.myapp.ChatSession
 import com.example.myapp.buildAgentNewSession
-import com.example.myapp.findRolePresetById
+import com.example.myapp.data.PrefsPresetRepository
 import com.example.myapp.formatAbsoluteTime
 import com.example.myapp.openingLineForNewSession
 import com.google.gson.JsonObject
@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
 // 用 SimpleDateFormat 直接格式化；搬去与相对时间同处，避免格式散在各处各自演化）。
 
 private fun ChatSession.oneLine(current: String, prefs: android.content.SharedPreferences): String {
-    val presetName = findRolePresetById(prefs, presetId)?.name ?: ""
+    val presetName = PrefsPresetRepository(prefs).byId(presetId)?.name ?: ""
     val flags = buildString {
         if (id == current) append("★当前 ")
         if (pinned) append("📌 ")

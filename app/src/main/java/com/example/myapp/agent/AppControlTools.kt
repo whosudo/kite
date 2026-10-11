@@ -4,11 +4,9 @@ import com.example.myapp.ApiProvider
 import com.example.myapp.PresetTemplate
 import com.example.myapp.ThinkingMode
 import com.example.myapp.compactContextLabel
-import com.example.myapp.getAllRolePresets
-import com.example.myapp.loadCustomPresets
+import com.example.myapp.data.PrefsPresetRepository
 import com.example.myapp.metaOf
 import com.example.myapp.pickKey
-import com.example.myapp.saveCustomPresets
 import com.example.myapp.testModel
 import com.example.myapp.themePresets
 import com.google.gson.JsonObject
@@ -31,7 +29,7 @@ class ListPresetsTool : Tool {
     override val parameters = mapOf("type" to "object", "properties" to emptyMap<String, Any>())
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val all = getAllRolePresets(ctx.prefs)
+        val all = PrefsPresetRepository(ctx.prefs).all()
         val cur = ctx.store.sessions.find { it.id == ctx.sessionId }?.presetId ?: ""
         val txt = all.joinToString("\n") {
             "- [${if (it.isBuiltIn) "内置" else "自定义"}] id=${it.id} | ${it.name} | ${it.category} | ${it.description}"
@@ -70,8 +68,8 @@ class CreatePresetTool : Tool {
             systemPrompt = sysPrompt,
             openingLine = args.strOrEmpty("opening_line")
         )
-        val custom = loadCustomPresets(ctx.prefs)
-        saveCustomPresets(ctx.prefs, custom + preset)
+        val presets = PrefsPresetRepository(ctx.prefs)
+        presets.saveCustom(presets.loadCustom() + preset)
         return ToolResult("已创建自定义预设「$name」(id=${preset.id})。", true, "创建预设「$name」")
     }
 }
@@ -97,7 +95,8 @@ class UpdatePresetTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val id = args.str("id") ?: return ToolResult("缺少 id 参数", false, "参数错误")
-        val custom = loadCustomPresets(ctx.prefs).toMutableList()
+        val presets = PrefsPresetRepository(ctx.prefs)
+        val custom = presets.loadCustom().toMutableList()
         val idx = custom.indexOfFirst { it.id == id }
         if (idx < 0) return ToolResult("未找到可编辑的自定义预设 id=$id（内置预设不可修改）。", false, "未找到")
         var p = custom[idx]
@@ -107,7 +106,7 @@ class UpdatePresetTool : Tool {
         args.get("description")?.takeIf { !it.isJsonNull }?.let { p = p.copy(description = it.asString) }
         args.get("opening_line")?.takeIf { !it.isJsonNull }?.let { p = p.copy(openingLine = it.asString) }
         custom[idx] = p
-        saveCustomPresets(ctx.prefs, custom)
+        presets.saveCustom(custom)
         return ToolResult("已更新预设「${p.name}」(id=$id)。", true, "更新「${p.name}」")
     }
 }
@@ -126,10 +125,11 @@ class DeletePresetTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val id = args.str("id") ?: return ToolResult("缺少 id 参数", false, "参数错误")
-        val custom = loadCustomPresets(ctx.prefs)
+        val presets = PrefsPresetRepository(ctx.prefs)
+        val custom = presets.loadCustom()
         val target = custom.firstOrNull { it.id == id }
             ?: return ToolResult("未找到自定义预设 id=$id。", false, "未找到")
-        saveCustomPresets(ctx.prefs, custom.filter { it.id != id })
+        presets.saveCustom(custom.filter { it.id != id })
         // 若当前会话正在使用该预设，清空引用
         withContext(Dispatchers.Main) {
             ctx.store.sessions.find { it.id == ctx.sessionId }?.let {
@@ -154,7 +154,7 @@ class ApplyPresetTool : Tool {
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
         val key = args.str("id") ?: return ToolResult("缺少 id 参数", false, "参数错误")
-        val all = getAllRolePresets(ctx.prefs)
+        val all = PrefsPresetRepository(ctx.prefs).all()
         val p = all.firstOrNull { it.id == key } ?: all.firstOrNull { it.name == key }
             ?: return ToolResult("未找到预设「$key」。", false, "未找到")
         withContext(Dispatchers.Main) {

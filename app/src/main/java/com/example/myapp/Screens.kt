@@ -9,6 +9,8 @@ import com.example.myapp.agent.Tool
 import com.example.myapp.agent.ToolContext
 import com.example.myapp.agent.ToolRegistry
 import com.example.myapp.data.PrefsKeys
+import com.example.myapp.data.PrefsMemoryRepository
+import com.example.myapp.data.PrefsPresetRepository
 import com.example.myapp.util.readFileContent
 import com.example.myapp.util.sanitizeFileName
 import com.example.myapp.ui.chat.AgentSearchResultCard
@@ -271,6 +273,13 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     // ── ViewModel（承载核心数据状态 + 防抖持久化）──
     val vm: ChatViewModel = viewModel(factory = ChatViewModel.Factory(prefs))
 
+    // 角色预设的读写入口。收口成一个实例，既避免每处各建一个，
+    // 也让"读预设"在调用点看起来是查询而不是碰 Android 存储。
+    val presets = remember(prefs) { PrefsPresetRepository(prefs) }
+
+    // 长期记忆的读写入口，理由同上
+    val memory = remember(prefs) { PrefsMemoryRepository(prefs) }
+
     // ── 数据（所有权在 ViewModel，此处以 by 委托复用原变量名）──
     val sessions = vm.sessions
     var activeSessionId by vm.activeSessionIdState
@@ -290,6 +299,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     var showHelp by remember { mutableStateOf(false) }
     var showPresetSelector by remember { mutableStateOf(false) }
     var showPresetManager by remember { mutableStateOf(false) }
+    // 预设修订号：只用来让侧边栏的 presetId→名称映射失效，不作为业务状态
+    var presetsRevision by remember { mutableStateOf(0) }
     var pendingEditPresetId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteSessionId by remember { mutableStateOf<String?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
@@ -627,7 +638,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
         val memBlock = if (appConfig.memoryEnabled) buildMemoryPrompt(prefs) else ""
         val systemPrompt = assembleSystemPrompt(
-            presetPrompt = findRolePresetById(prefs, session.presetId)?.buildSystemPrompt() ?: "",
+            presetPrompt = presets.byId(session.presetId)?.buildSystemPrompt() ?: "",
             includeSystemTime = session.includeSystemTime,
             memoryBlock = memBlock
         )
@@ -1026,7 +1037,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
                 val memBlock = if (appConfig.memoryEnabled) buildMemoryPrompt(prefs) else ""
                 val systemPrompt = assembleSystemPrompt(
-                    presetPrompt = findRolePresetById(prefs, session.presetId)?.buildSystemPrompt() ?: "",
+                    presetPrompt = presets.byId(session.presetId)?.buildSystemPrompt() ?: "",
                     includeSystemTime = session.includeSystemTime,
                     memoryBlock = memBlock
                 )
@@ -1407,7 +1418,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     }
 
     if (showLogs) {
-        LogViewerDialog(prefs = prefs, onDismiss = { showLogs = false })
+        LogViewerDialog(onClearLogs = { LogStore.clear(prefs) }, onDismiss = { showLogs = false })
     }
 
     if (showSessionSettings) {
@@ -1475,7 +1486,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     // 记忆系统
     if (showMemorySettings) {
         MemorySettingsDialog(
-            prefs = prefs,
+            memory = memory,
             appConfig = appConfig,
             onConfigChange = { newConfig ->
                 onAppConfigChange(newConfig)
@@ -1491,13 +1502,13 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
     if (showPresetSelector) {
         RolePresetSelectorDialog(
-            prefs = prefs,
+            presets = presets,
             currentPresetId = activeSession.presetId,
             onSelect = { presetId ->
                 activeSession.presetId = presetId
                 // 管理开场白：按 manageOpeningLine 的决策表调整（空会话补上、
                 // 旧开场白替换、用户已开口或真实对话一律不动）
-                val opening = findRolePresetById(prefs, presetId)?.effectiveOpeningLines()?.randomOrNull()
+                val opening = presets.byId(presetId)?.effectiveOpeningLines()?.randomOrNull()
                 val adjusted = manageOpeningLine(activeSession.messages, opening)
                 if (adjusted !== activeSession.messages) {
                     activeSession.messages.clear()
@@ -1521,15 +1532,40 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
     if (showPresetManager) {
         RolePresetManagerDialog(
-            prefs = prefs,
+            presets = presets,
             initialEditPresetId = pendingEditPresetId,
-            onDismiss = { showPresetManager = false; pendingEditPresetId = null },
+            onDismiss = {
+                showPresetManager = false
+                pendingEditPresetId = null
+                presetsRevision++   // 预设可能被改过，让侧边栏的名称映射失效
+            },
             onBackToSelector = {
                 showPresetManager = false
                 pendingEditPresetId = null
                 showPresetSelector = true
+                presetsRevision++
             }
         )
+    }
+
+    // ── 侧边栏用的 presetId → 预设名映射 ──
+    //
+    // 这里**必须**是映射而不是每次现查：侧边栏逐行渲染会话，若在每行里查预设，
+    // 每行都会反序列化整个自定义预设 JSON + 拼 56 个内置预设 + 线性查找。
+    // N 个会话 = 每帧 N 次 JSON 解析。
+    //
+    // 失效信号（presetsRevision）：预设只有两个来源会变——
+    //   · UI：预设管理器关闭时自增（见上面两个回调）
+    //   · agent：create/update/delete_preset 工具直接写存储，不经过 Compose 状态，
+    //     因此靠"抽屉打开时自增"兜住（见下方 LaunchedEffect）
+    // 已知取舍：抽屉**开着**时 agent 恰好改了预设，要等下次开抽屉才刷新。
+    // 这比"每行查一次存储"划算得多，且实际几乎遇不到。
+    val presetNames = remember(presetsRevision) {
+        presets.all().associate { it.id to it.name }
+    }
+
+    LaunchedEffect(drawerState.isOpen, showPresetSelector, showPresetManager) {
+        if (drawerState.isOpen || showPresetSelector || showPresetManager) presetsRevision++
     }
 
     ModalNavigationDrawer(
@@ -1537,7 +1573,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         drawerContent = {
             ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
                 SessionSidebar(
-                    prefs = prefs,
+                    presetNames = presetNames,
                     sessions = sessions,
                     activeSessionId = activeSessionId,
                     onSessionClick = { id ->
@@ -1719,7 +1755,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         .background(Color(0xFF8B5CF6).copy(alpha = 0.08f))
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
-                                val presetName = findRolePresetById(prefs, activeSession.presetId)?.name ?: "角色"
+                                val presetName = presets.byId(activeSession.presetId)?.name ?: "角色"
                                 Text(
                                     text = presetName,
                                     fontSize = 11.sp,
@@ -1924,7 +1960,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                     messages = activeSession.messages,
                                     msgIndex = msgIdx,
                                     presetId = activeSession.presetId,
-                                    prefs = prefs
+                                    presets = presets
                                 )
                                 val presetOpenings = openingNav.presetOpenings
                                 val showOpeningNav = openingNav.showNav

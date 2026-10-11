@@ -1,6 +1,5 @@
 package com.example.myapp.ui.settings
 
-import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -69,11 +68,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.LocalTextStyle
 import com.example.myapp.ApiProvider
 import com.example.myapp.AppConfig
-import com.example.myapp.addMemory
 import com.example.myapp.builtInRolePresets
 import com.example.myapp.compactContextLabel
-import com.example.myapp.deleteMemory
-import com.example.myapp.loadMemory
+import com.example.myapp.data.MemoryRepository
 import com.example.myapp.metaOf
 import com.example.myapp.selectableModelIndices
 
@@ -281,14 +278,14 @@ fun ModelSearchDialog(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MemorySettingsDialog(
-    prefs: SharedPreferences,
+    memory: MemoryRepository,
     appConfig: AppConfig,
     onConfigChange: (AppConfig) -> Unit,
     onDismiss: () -> Unit
 ) {
     var enabled by remember { mutableStateOf(appConfig.memoryEnabled) }
     var autoCapture by remember { mutableStateOf(appConfig.memoryAutoCapture) }
-    var items by remember { mutableStateOf(loadMemory(prefs)) }
+    var items by remember { mutableStateOf(memory.load()) }
     var newItem by remember { mutableStateOf("") }
     var bulkText by remember { mutableStateOf("") }
 
@@ -332,7 +329,7 @@ fun MemorySettingsDialog(
                                 placeholder = { Text("新增一条记忆…") })
                             Spacer(Modifier.width(8.dp))
                             FilledTonalButton(onClick = {
-                                if (newItem.isNotBlank()) { addMemory(prefs, newItem.trim()); newItem = ""; items = loadMemory(prefs) }
+                                if (newItem.isNotBlank()) { memory.add(newItem.trim()); newItem = ""; items = memory.load() }
                             }) { Icon(Icons.Default.Add, "添加", modifier = Modifier.size(18.dp)) }
                         }
                         if (items.isEmpty()) {
@@ -345,7 +342,7 @@ fun MemorySettingsDialog(
                                     Row(modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically) {
                                         Text(item.content, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                        IconButton(onClick = { deleteMemory(prefs, item.id); items = loadMemory(prefs) },
+                                        IconButton(onClick = { memory.delete(item.id); items = memory.load() },
                                             modifier = Modifier.size(32.dp)) {
                                             Icon(Icons.Default.Close, "删除", modifier = Modifier.size(16.dp),
                                                 tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f))
@@ -360,8 +357,8 @@ fun MemorySettingsDialog(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
                             placeholder = { Text("每行一条记忆…") })
                         FilledTonalButton(onClick = {
-                            bulkText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.forEach { addMemory(prefs, it) }
-                            bulkText = ""; items = loadMemory(prefs)
+                            bulkText.split("\n").map { it.trim() }.filter { it.isNotEmpty() }.forEach { memory.add(it) }
+                            bulkText = ""; items = memory.load()
                         }, modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.Save, null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp)); Text("导入")

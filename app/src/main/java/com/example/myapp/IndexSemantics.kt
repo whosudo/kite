@@ -1,6 +1,6 @@
 package com.example.myapp
 
-import android.content.SharedPreferences
+import com.example.myapp.data.PresetRepository
 
 // ═══════════════════ 下标与顺序的语义 ═══════════════════
 //
@@ -80,7 +80,7 @@ fun resolveOpeningNav(
     messages: List<ChatMessage>,
     msgIndex: Int,
     presetId: String,
-    prefs: SharedPreferences
+    presets: PresetRepository
 ): OpeningNavState {
     val msg = messages.getOrNull(msgIndex)
     val isOpening = msgIndex == 0 &&
@@ -88,7 +88,7 @@ fun resolveOpeningNav(
         messages.getOrNull(1)?.role != "assistant"
     if (!isOpening) return OpeningNavState(isOpeningLine = false, emptyList(), 0)
 
-    val openings = findRolePresetById(prefs, presetId)?.effectiveOpeningLines() ?: emptyList()
+    val openings = presets.byId(presetId)?.effectiveOpeningLines() ?: emptyList()
     // indexOfFirst 找不到返回 -1，兜底成 0（第一条）而不是让 UI 显示 "0/3"
     val idx = openings.indexOfFirst { it == msg?.content }.coerceAtLeast(0)
     return OpeningNavState(isOpeningLine = true, openings, idx)

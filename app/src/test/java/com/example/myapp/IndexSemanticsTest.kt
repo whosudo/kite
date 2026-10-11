@@ -1,6 +1,8 @@
 package com.example.myapp
 
 import com.example.myapp.data.PrefsKeys
+import com.example.myapp.data.PrefsPresetRepository
+import com.example.myapp.data.PresetRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -115,6 +117,9 @@ class IndexSemanticsTest {
     private fun assistant(content: String) = ChatMessage(role = "assistant", content = content)
     private fun user(content: String) = ChatMessage(role = "user", content = content)
 
+    /** 把假 prefs 包成预设仓库（resolveOpeningNav 只依赖接口，不依赖 Android 存储）。 */
+    private fun repo(p: FakeSharedPreferences): PresetRepository = PrefsPresetRepository(p)
+
     /** 造一个带多条开场白的自定义预设，返回其 id。 */
     private fun prefsWithOpeningPreset(lines: List<String>): Pair<FakeSharedPreferences, String> {
         val preset = PresetTemplate(
@@ -129,7 +134,7 @@ class IndexSemanticsTest {
     fun opening_firstAssistantWithNonAssistantAfter_isOpening() {
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲", "乙"))
         val msgs = listOf(assistant("甲"), user("你好"))
-        val st = resolveOpeningNav(msgs, 0, pid, prefs)
+        val st = resolveOpeningNav(msgs, 0, pid, repo(prefs))
         assertTrue(st.isOpeningLine)
         assertTrue(st.showNav)
         assertEquals(0, st.currentIndex)
@@ -140,7 +145,7 @@ class IndexSemanticsTest {
         // 第 1 条也是 assistant → 这是真对话，不是开场白
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲", "乙"))
         val msgs = listOf(assistant("甲"), assistant("乙"))
-        val st = resolveOpeningNav(msgs, 0, pid, prefs)
+        val st = resolveOpeningNav(msgs, 0, pid, repo(prefs))
         assertFalse("两条 assistant 说明对话已开始", st.isOpeningLine)
         assertFalse(st.showNav)
     }
@@ -149,7 +154,7 @@ class IndexSemanticsTest {
     fun opening_userFirst_isNotOpening() {
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲"))
         val msgs = listOf(user("我自己先说"))
-        val st = resolveOpeningNav(msgs, 0, pid, prefs)
+        val st = resolveOpeningNav(msgs, 0, pid, repo(prefs))
         assertFalse(st.isOpeningLine)
     }
 
@@ -158,22 +163,22 @@ class IndexSemanticsTest {
         // 开场白只可能是第 0 条
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲", "乙"))
         val msgs = listOf(assistant("甲"), user("问"), assistant("答"))
-        assertFalse(resolveOpeningNav(msgs, 2, pid, prefs).isOpeningLine)
-        assertFalse(resolveOpeningNav(msgs, 1, pid, prefs).isOpeningLine)
+        assertFalse(resolveOpeningNav(msgs, 2, pid, repo(prefs)).isOpeningLine)
+        assertFalse(resolveOpeningNav(msgs, 1, pid, repo(prefs)).isOpeningLine)
     }
 
     @Test
     fun opening_singleLine_hidesNav() {
         // 只有一条开场白时没必要显示"换一条"
         val (prefs, pid) = prefsWithOpeningPreset(listOf("唯一"))
-        val st = resolveOpeningNav(listOf(assistant("唯一")), 0, pid, prefs)
+        val st = resolveOpeningNav(listOf(assistant("唯一")), 0, pid, repo(prefs))
         assertTrue(st.isOpeningLine)
         assertFalse("只有一条，不该显示导航", st.showNav)
     }
 
     @Test
     fun opening_noPreset_hidesNav() {
-        val st = resolveOpeningNav(listOf(assistant("甲")), 0, "不存在的预设", FakeSharedPreferences())
+        val st = resolveOpeningNav(listOf(assistant("甲")), 0, "不存在的预设", repo(FakeSharedPreferences()))
         assertTrue("没有预设也要认出这是开场白结构", st.isOpeningLine)
         assertFalse(st.showNav)
     }
@@ -181,13 +186,13 @@ class IndexSemanticsTest {
     @Test
     fun opening_indexOutOfBounds_isNotOpening() {
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲"))
-        assertFalse(resolveOpeningNav(listOf(assistant("甲")), 7, pid, prefs).isOpeningLine)
+        assertFalse(resolveOpeningNav(listOf(assistant("甲")), 7, pid, repo(prefs)).isOpeningLine)
     }
 
     @Test
     fun opening_emptyMessages_isNotOpening() {
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲"))
-        val st = resolveOpeningNav(emptyList(), 0, pid, prefs)
+        val st = resolveOpeningNav(emptyList(), 0, pid, repo(prefs))
         assertFalse(st.isOpeningLine)
         assertTrue(st.presetOpenings.isEmpty())
     }
@@ -196,7 +201,7 @@ class IndexSemanticsTest {
     fun opening_currentIndexTracksContent() {
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲", "乙", "丙"))
         // 当前显示的是第二条
-        val st = resolveOpeningNav(listOf(assistant("乙")), 0, pid, prefs)
+        val st = resolveOpeningNav(listOf(assistant("乙")), 0, pid, repo(prefs))
         assertEquals("导航应指向当前显示的那条", 1, st.currentIndex)
     }
 
@@ -204,7 +209,7 @@ class IndexSemanticsTest {
     fun opening_contentNotInList_fallsBackToZero() {
         // 用户编辑过开场白，内容不在清单里 → 兜底第 0 条，不能显示 "0/3" 之外的东西
         val (prefs, pid) = prefsWithOpeningPreset(listOf("甲", "乙"))
-        val st = resolveOpeningNav(listOf(assistant("被我改过的")), 0, pid, prefs)
+        val st = resolveOpeningNav(listOf(assistant("被我改过的")), 0, pid, repo(prefs))
         assertEquals("匹配不到时兜底 0", 0, st.currentIndex)
     }
 
@@ -216,7 +221,7 @@ class IndexSemanticsTest {
             systemPrompt = "sp", openingLine = "旧开场白"
         )
         val prefs = FakeSharedPreferences(mapOf(PrefsKeys.ROLE_PRESETS to gson.toJson(listOf(preset))))
-        val st = resolveOpeningNav(listOf(assistant("旧开场白")), 0, "p_legacy", prefs)
+        val st = resolveOpeningNav(listOf(assistant("旧开场白")), 0, "p_legacy", repo(prefs))
         assertTrue(st.isOpeningLine)
         assertEquals(listOf("旧开场白"), st.presetOpenings)
         assertFalse("只有一条，不显示导航", st.showNav)
@@ -227,7 +232,7 @@ class IndexSemanticsTest {
         // 内置预设同样能取到开场白（不依赖自定义清单）
         val withLines = builtInRolePresets.firstOrNull { it.effectiveOpeningLines().isNotEmpty() } ?: return
         val line = withLines.effectiveOpeningLines().first()
-        val st = resolveOpeningNav(listOf(assistant(line)), 0, withLines.id, FakeSharedPreferences())
+        val st = resolveOpeningNav(listOf(assistant(line)), 0, withLines.id, repo(FakeSharedPreferences()))
         assertTrue(st.isOpeningLine)
         assertTrue(st.presetOpenings.isNotEmpty())
     }

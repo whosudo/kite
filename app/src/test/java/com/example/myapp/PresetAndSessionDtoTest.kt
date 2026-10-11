@@ -1,5 +1,7 @@
 package com.example.myapp
 
+import com.example.myapp.data.PrefsPresetRepository
+import com.example.myapp.data.PresetRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -16,6 +18,9 @@ import org.junit.Test
  *    以及 `loadCustomPresets` 必须过滤掉内置预设。
  */
 class PresetAndSessionDtoTest {
+
+    /** 预设读写现在走接口；假 prefs 包一层即可（仓储只依赖 SharedPreferences）。 */
+    private fun repo(p: FakeSharedPreferences): PresetRepository = PrefsPresetRepository(p)
 
     // ── ChatSession DTO 往返 ──────────────────────────
 
@@ -156,8 +161,8 @@ class PresetAndSessionDtoTest {
             systemPrompt = "你是助手", suggestedTemperature = 0.3f, suggestedMaxTokens = 512
         )
 
-        saveCustomPresets(p, listOf(preset))
-        val loaded = loadCustomPresets(p)
+        repo(p).saveCustom(listOf(preset))
+        val loaded = repo(p).loadCustom()
 
         assertEquals(1, loaded.size)
         assertEquals("c1", loaded[0].id)
@@ -171,14 +176,13 @@ class PresetAndSessionDtoTest {
     fun loadCustomPresets_filtersOutBuiltIns() {
         val p = FakeSharedPreferences()
         // 老版本会把内置预设一起存进去；加载时必须过滤，否则列表里出现重复角色
-        saveCustomPresets(
-            p,
+        repo(p).saveCustom(
             listOf(
                 PresetTemplate(id = "default", name = "智能助手", category = "通用", isBuiltIn = true, systemPrompt = "x"),
                 PresetTemplate(id = "mine", name = "我的", category = "自定义", isBuiltIn = false, systemPrompt = "y")
             )
         )
-        val loaded = loadCustomPresets(p)
+        val loaded = repo(p).loadCustom()
         assertEquals(1, loaded.size)
         assertEquals("mine", loaded[0].id)
     }
@@ -186,15 +190,15 @@ class PresetAndSessionDtoTest {
     @Test
     fun loadCustomPresets_corruptJsonGivesEmpty() {
         val p = FakeSharedPreferences(mapOf("role_presets" to "not json"))
-        assertTrue(loadCustomPresets(p).isEmpty())
+        assertTrue(repo(p).loadCustom().isEmpty())
     }
 
     @Test
     fun getAllRolePresets_isBuiltinsPlusCustom() {
         val p = FakeSharedPreferences()
-        saveCustomPresets(p, listOf(PresetTemplate(id = "c9", name = "n", category = "c", isBuiltIn = false, systemPrompt = "s")))
+        repo(p).saveCustom(listOf(PresetTemplate(id = "c9", name = "n", category = "c", isBuiltIn = false, systemPrompt = "s")))
 
-        val all = getAllRolePresets(p)
+        val all = repo(p).all()
 
         assertEquals(builtInRolePresets.size + 1, all.size)
         assertEquals("c9", all.last().id)
@@ -203,11 +207,11 @@ class PresetAndSessionDtoTest {
     @Test
     fun findRolePresetById_findsBothBuiltinAndCustom() {
         val p = FakeSharedPreferences()
-        saveCustomPresets(p, listOf(PresetTemplate(id = "c8", name = "n", category = "c", isBuiltIn = false, systemPrompt = "s")))
+        repo(p).saveCustom(listOf(PresetTemplate(id = "c8", name = "n", category = "c", isBuiltIn = false, systemPrompt = "s")))
 
-        assertNotNull(findRolePresetById(p, "default"))     // 内置
-        assertNotNull(findRolePresetById(p, "c8"))          // 自定义
-        assertNull(findRolePresetById(p, "no_such_preset"))
+        assertNotNull(repo(p).byId("default"))     // 内置
+        assertNotNull(repo(p).byId("c8"))          // 自定义
+        assertNull(repo(p).byId("no_such_preset"))
     }
 
     @Test
@@ -215,7 +219,7 @@ class PresetAndSessionDtoTest {
         val p = FakeSharedPreferences()
         val builtin = builtInRolePresets.first()
 
-        val clone = copyBuiltInAsCustom(p, builtin.id)
+        val clone = repo(p).copyBuiltInAsCustom(builtin.id)
 
         assertNotNull(clone)
         val c = clone!!
@@ -225,12 +229,12 @@ class PresetAndSessionDtoTest {
         assertEquals(builtin.systemPrompt, c.systemPrompt)
         assertEquals(builtin.name, c.name)
         // 必须真的落盘，否则刷新后就没了
-        assertEquals(1, loadCustomPresets(p).size)
+        assertEquals(1, repo(p).loadCustom().size)
     }
 
     @Test
     fun copyBuiltInAsCustom_unknownIdReturnsNull() {
-        assertNull(copyBuiltInAsCustom(FakeSharedPreferences(), "nope"))
+        assertNull(repo(FakeSharedPreferences()).copyBuiltInAsCustom("nope"))
     }
 
     // ── 预设：旧版分栏字段迁移 ────────────────────────
@@ -250,7 +254,7 @@ class PresetAndSessionDtoTest {
             )
         )
 
-        val loaded = loadCustomPresets(p)
+        val loaded = repo(p).loadCustom()
         assertEquals(1, loaded.size)
         val prompt = loaded[0].systemPrompt
 
@@ -276,7 +280,7 @@ class PresetAndSessionDtoTest {
                 """.trimIndent()
             )
         )
-        val loaded = loadCustomPresets(p)
+        val loaded = repo(p).loadCustom()
         assertEquals("新的完整提示词", loaded[0].systemPrompt)
     }
 
@@ -289,7 +293,7 @@ class PresetAndSessionDtoTest {
                 """.trimIndent()
             )
         )
-        val loaded = loadCustomPresets(p)
+        val loaded = repo(p).loadCustom()
         assertEquals(listOf("单条开场白"), loaded[0].effectiveOpeningLines())
         assertEquals("单条开场白", loaded[0].openingLine)
     }
@@ -304,7 +308,7 @@ class PresetAndSessionDtoTest {
                 """.trimIndent()
             )
         )
-        val loaded = loadCustomPresets(p)
+        val loaded = repo(p).loadCustom()
         assertEquals(listOf("新甲", "新乙"), loaded[0].effectiveOpeningLines())
     }
 

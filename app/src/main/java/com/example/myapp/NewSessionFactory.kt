@@ -1,6 +1,7 @@
 package com.example.myapp
 
 import android.content.SharedPreferences
+import com.example.myapp.data.PrefsPresetRepository
 
 // ═══════════════════ 新建会话的字段来源 ═══════════════════
 //
@@ -32,7 +33,8 @@ fun buildNewSession(
     activeSession: ChatSession?,
     title: String = "新对话"
 ): ChatSession {
-    val defPid = loadDefaultPresetId(prefs)
+    val presets = PrefsPresetRepository(prefs)
+    val defPid = presets.defaultPresetId()
     val pid = if (defPid.isNotEmpty()) defPid else (activeSession?.presetId ?: "")
     val defaultSettings = loadDefaultSessionSettings(prefs)
     return ChatSession(
@@ -67,12 +69,13 @@ fun buildAgentNewSession(
     presetArg: String? = null
 ): ChatSession {
     val ds = loadDefaultSessionSettings(prefs)
+    val presets = PrefsPresetRepository(prefs)
     val pid = if (presetArg != null) {
-        val all = getAllRolePresets(prefs)
+        val all = presets.all()
         all.firstOrNull { it.id == presetArg }?.id
             ?: all.firstOrNull { it.name == presetArg }?.id
-            ?: loadDefaultPresetId(prefs)
-    } else loadDefaultPresetId(prefs)
+            ?: presets.defaultPresetId()
+    } else presets.defaultPresetId()
     return ChatSession(
         id = generateId(),
         title = title,
@@ -91,6 +94,6 @@ fun buildAgentNewSession(
  * 每次新建都该重新随机，所以这是个每次调用都不同的纯查询。
  */
 fun openingLineForNewSession(prefs: SharedPreferences, presetId: String): ChatMessage? {
-    val opening = findRolePresetById(prefs, presetId)?.effectiveOpeningLines()?.randomOrNull()
+    val opening = PrefsPresetRepository(prefs).byId(presetId)?.effectiveOpeningLines()?.randomOrNull()
     return if (!opening.isNullOrEmpty()) ChatMessage(role = "assistant", content = opening) else null
 }

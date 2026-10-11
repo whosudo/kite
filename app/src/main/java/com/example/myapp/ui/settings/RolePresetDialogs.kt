@@ -1,6 +1,5 @@
 package com.example.myapp.ui.settings
 
-import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -78,12 +77,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.myapp.PresetTemplate
 import com.example.myapp.builtInRolePresets
-import com.example.myapp.getAllRolePresets
+import com.example.myapp.data.PresetRepository
 import com.example.myapp.importCharaCard
-import com.example.myapp.loadCustomPresets
-import com.example.myapp.loadDefaultPresetId
-import com.example.myapp.saveCustomPresets
-import com.example.myapp.saveDefaultPresetId
 
 // ═══════════════════════ 角色预设弹窗 ═══════════════════════
 //
@@ -91,9 +86,9 @@ import com.example.myapp.saveDefaultPresetId
 //   RolePresetSelectorDialog —— 选择/应用预设
 //   RolePresetManagerDialog  —— 预设的增删查改 + 导入导出 + 角色卡解析
 //
-// 注意：两者都直接拿 SharedPreferences 走顶层 load/save 函数，尚未经过 repository 层
-// （那是第 3 层的事）。因此这一层目前**不符合**"ui/settings 不碰持久化"的约定，属于已知的
-// 过渡状态——先把体积降下来，再逐层把 prefs 换成 repository。
+// 两个弹窗都只收 `PresetRepository` 接口、**不碰 SharedPreferences**——
+// 因此本文件符合"ui/ 不依赖 Android 持久化 API"的约定，
+// 且有结构性不变量测试盯着（见 UiLayeringTest）。
 
 // ═══════════════════════════════════════════════════
 //  角色预设选择器弹窗
@@ -102,20 +97,20 @@ import com.example.myapp.saveDefaultPresetId
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RolePresetSelectorDialog(
-    prefs: SharedPreferences,
+    presets: PresetRepository,
     currentPresetId: String,
     onSelect: (String) -> Unit,
     onManage: () -> Unit,
     onEditPreset: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val allPresets = remember { getAllRolePresets(prefs) }
-    val customPresetsList = remember { loadCustomPresets(prefs) } // already newest-first
+    val allPresets = remember { presets.all() }
+    val customPresetsList = remember { presets.loadCustom() } // already newest-first
     val categories = allPresets.map { it.category }.distinct()
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
     var showCustomOnly by remember { mutableStateOf(false) }
-    var defaultPresetId by remember { mutableStateOf(loadDefaultPresetId(prefs)) }
+    var defaultPresetId by remember { mutableStateOf(presets.defaultPresetId()) }
 
     val filteredPresets = remember(searchQuery, selectedCategory, showCustomOnly, categories) {
         val base = if (showCustomOnly) customPresetsList else allPresets
@@ -294,7 +289,7 @@ fun RolePresetSelectorDialog(
                                 val isDefault = preset.id == defaultPresetId
                                 IconButton(onClick = {
                                     defaultPresetId = if (isDefault) "" else preset.id
-                                    saveDefaultPresetId(prefs, defaultPresetId)
+                                    presets.setDefaultPresetId(defaultPresetId)
                                 }, modifier = Modifier.size(32.dp)) {
                                     Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
                                         modifier = Modifier.size(16.dp),
@@ -326,13 +321,13 @@ fun RolePresetSelectorDialog(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RolePresetManagerDialog(
-    prefs: SharedPreferences,
+    presets: PresetRepository,
     initialEditPresetId: String? = null,
     onDismiss: () -> Unit,
     onBackToSelector: () -> Unit
 ) {
-    var customPresets by remember { mutableStateOf(loadCustomPresets(prefs)) }
-    var defaultPresetId by remember { mutableStateOf(loadDefaultPresetId(prefs)) }
+    var customPresets by remember { mutableStateOf(presets.loadCustom()) }
+    var defaultPresetId by remember { mutableStateOf(presets.defaultPresetId()) }
     var showAddEdit by remember { mutableStateOf(false) }
     var editingPreset by remember { mutableStateOf<PresetTemplate?>(null) }
     var showCopyBuiltIn by remember { mutableStateOf(false) }
@@ -351,7 +346,7 @@ fun RolePresetManagerDialog(
     var showFullscreenOpening by remember { mutableStateOf(false) }
 
     fun persistCustomPresets() {
-        saveCustomPresets(prefs, customPresets)
+        presets.saveCustom(customPresets)
     }
 
     val importPresetLauncher = rememberLauncherForActivityResult(
@@ -406,7 +401,7 @@ fun RolePresetManagerDialog(
     // Auto-open edit form for a specific preset (from selector's edit button)
     LaunchedEffect(initialEditPresetId) {
         if (initialEditPresetId != null && !showAddEdit) {
-            val allPreset = getAllRolePresets(prefs).find { it.id == initialEditPresetId }
+            val allPreset = presets.all().find { it.id == initialEditPresetId }
             if (allPreset != null) {
                 openEditDialog(allPreset)
             }
@@ -712,7 +707,7 @@ fun RolePresetManagerDialog(
                         val isDefault = preset.id == defaultPresetId
                         IconButton(onClick = {
                             defaultPresetId = if (isDefault) "" else preset.id
-                            saveDefaultPresetId(prefs, defaultPresetId)
+                            presets.setDefaultPresetId(defaultPresetId)
                         }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
                                 modifier = Modifier.size(18.dp),
