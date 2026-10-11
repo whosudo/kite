@@ -14,6 +14,8 @@
 .externalNativeBuild
 .cxx
 local.properties
+# 构建脚本的 SDK 路径备份（local.properties 被临时改写时产生），绝不能入库
+local.properties.winbak
 
 # 构建日志 / 临时文件
 *.log

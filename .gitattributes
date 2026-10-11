@@ -1,0 +1,30 @@
+# 统一行尾符为 LF。
+#
+# 背景：仓库里既出现过 CRLF 也出现过 LF（无 .gitattributes、core.autocrlf 未设置），
+# 导致整个文件在 git diff 里显示为"全部重写"——评审时完全看不出真正改了什么。
+# 这里显式钉死文本文件用 LF，避免再次出现这种噪声。
+
+* text=auto eol=lf
+
+# 明确按文本处理（避免被 auto 判定成二进制）
+*.kt      text eol=lf
+*.kts     text eol=lf
+*.java    text eol=lf
+*.xml     text eol=lf
+*.json    text eol=lf
+*.md      text eol=lf
+*.toml    text eol=lf
+*.properties text eol=lf
+*.sh      text eol=lf
+*.py      text eol=lf
+*.gitignore text eol=lf
+*.gitattributes text eol=lf
+
+# 真正的二进制资源
+*.png     binary
+*.jpg     binary
+*.jpeg    binary
+*.webp    binary
+*.gif     binary
+*.keystore binary
+*.ttf     binary

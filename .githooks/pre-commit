@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# pre-commit hook：提交前跑 detekt + JVM 单元测试。
+#
+# 启用方式（一次性，之后 .githooks 随仓库走，换机器也不用重配）：
+#   git config core.hooksPath .githooks
+#
+# 想跳过（例如只改文档）：
+#   git commit --no-verify
+#
+# 刻意不跑 assembleDebug / instrumented 测试：那两步太重，不适合每次提交。
+# 涉及 UI 或协议层的改动，请另外跑 wsl_check.sh 与 instrumented 测试。
+
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+echo "[pre-commit] detekt（只报新增问题）…"
+wsl -d archlinux -- bash /mnt/e/1mycode/Myapp/wsl_detekt.sh
+
+echo "[pre-commit] JVM 单元测试…"
+wsl -d archlinux -- bash /mnt/e/1mycode/Myapp/wsl_test.sh
+
+echo "[pre-commit] 通过。"
