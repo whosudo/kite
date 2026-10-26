@@ -78,11 +78,11 @@ jobs:
           name: app-release
           path: apk
 
-      # 先建 draft，发布由人工确认（对外动作不自动）
-      - name: Attach APK to a draft GitHub Release
+      # 直接发布（非草稿）：仓库私有，自动发布没有外泄风险，打 tag 即得成品
+      - name: Attach APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: apk/app-release.apk
-          draft: true
+          draft: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
