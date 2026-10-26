@@ -90,6 +90,8 @@ jobs:
           arch: x86_64
           # AVD 默认 96M 内存根本跑不动 Android 13（AGENTS.md 踩坑记录）
           ram-size: 2048M
+          # runner home 分区只剩约 6.3GB，AVD 默认 userdata 要 7.4GB 会 FATAL（本地 AVD 同理用 2G）
+          disk-size: 2G
           script: |
             ARGS=""
             if [ -n "$RELAY_KEY" ]; then
