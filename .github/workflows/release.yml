@@ -73,9 +73,13 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-          # 自检：KVM 不可用时这里直接失败并打印原因，而不是等 10 分钟启动超时
           ls -l /dev/kvm
-          $ANDROID_HOME/emulator/emulator -accel-check
+
+      # ubuntu-24.04 镜像不预装 emulator 包（实测 /usr/local/lib/android/sdk/emulator 不存在），显式装一次
+      - name: Install Android emulator package
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          && "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" > /dev/null
+          && "$ANDROID_HOME/emulator/emulator" -accel-check
 
       # 用 default 镜像而非 ATD——AGENTS.md 实测：ATD 能跑但截屏全黑、gfxinfo 恒 0
       - name: Run instrumented tests on emulator
