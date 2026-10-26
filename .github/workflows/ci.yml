@@ -1,0 +1,63 @@
+# 轻量档：日常 push / PR 触发，detekt + JVM 单测 + assembleDebug。
+# 全量档（release 构建与模拟器 instrumented 测试）在 release.yml，打 tag 或手动触发。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 海外 runner 访问国内镜像慢且不稳，CI 上一律走官方源（settings.gradle.kts 读取此变量）
+  USE_CN_MIRRORS: "0"
+
+jobs:
+  check-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (与本地 WSL 工具链一致)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # wrapper 发行版也走了腾讯云镜像，runner 上临时切回官方（只改本次运行，不入库）
+      - name: Point Gradle wrapper at the official distribution
+        run: >
+          sed -i
+          's|https://mirrors.cloud.tencent.com/gradle/|https://services.gradle.org/distributions/|'
+          gradle/wrapper/gradle-wrapper.properties
+
+      - name: Set up Gradle caching
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # PR 只读缓存，避免 fork 分支写爆缓存配额
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: detekt + JVM 单测 + assembleDebug（对应本地 wsl_check.sh）
+        run: ./gradlew detekt testDebugUnitTest assembleDebug --console=plain
+
+      - name: Upload app-debug.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          # 私有仓库制品存储仅 500MB，短保留期省配额
+          retention-days: 7
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          retention-days: 7
