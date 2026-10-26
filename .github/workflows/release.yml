@@ -91,17 +91,10 @@ jobs:
           # AVD 默认 96M 内存根本跑不动 Android 13（AGENTS.md 踩坑记录）
           ram-size: 2048M
           # runner home 分区只剩约 6.3GB，AVD 默认 userdata 要 7.4GB 会 FATAL（本地 AVD 同理用 2G）。
-          # 不能用 action 的 disk-size 参数：它只是往 config.ini 追加一行，而 avdmanager 已写过该键，
-          # 重复键先出现的生效，追加无效。必须在启动前原地替换（注意 key = value 两侧可能带空格）。
-          pre-emulator-launch-script: |
-            CFG=/home/runner/.android/avd/test.avd/config.ini
-            if grep -q "disk.dataPartition.size" "$CFG"; then
-              sed -i "s|^disk.dataPartition.size.*|disk.dataPartition.size=2G|" "$CFG"
-            else
-              echo "disk.dataPartition.size=2G" >> "$CFG"
-            fi
-            echo "=== effective partition sizes ==="
-            grep -E "disk|Partition" "$CFG"
+          # 不能用 action 的 disk-size 参数：它往 config.ini 追加同名键，重复键先出现的生效，追加无效。
+          # 注意 pre-emulator-launch-script 是逐行当独立 sh -c 执行的（多行 if/fi 会语法错误），
+          # 必须写成一行；key = value 两侧可能带空格，正则要容错。
+          pre-emulator-launch-script: CFG=/home/runner/.android/avd/test.avd/config.ini; sed -i "s|^disk.dataPartition.size.*|disk.dataPartition.size=2G|" "$CFG"; grep -q "disk.dataPartition.size" "$CFG" || echo "disk.dataPartition.size=2G" >> "$CFG"; grep -H "disk.dataPartition.size" "$CFG"
           script: |
             ARGS=""
             if [ -n "$RELAY_KEY" ]; then
