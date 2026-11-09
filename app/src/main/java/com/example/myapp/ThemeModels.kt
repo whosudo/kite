@@ -17,10 +17,10 @@ data class ThemePreset(
 )
 
 data class AppConfig(
-    val themeId: String = "purple",
+    val themeId: String = "calm",
     val isDarkMode: Boolean = false,
     val followSystemTheme: Boolean = false,
-    val useDynamicColor: Boolean = true,
+    val useDynamicColor: Boolean = false,
     // 自定义主题配色（themeId == "custom" 时生效）
     val customPrimary: String = "",
     val customSecondary: String = "",
@@ -52,9 +52,11 @@ data class AppConfig(
     val autoTitle: Boolean = true
 )
 
-// 6 种精心设计的主题，每种都有鲜明的视觉辨识度和良好的对比度
+// 7 种精心设计的主题，每种都有鲜明的视觉辨识度和良好的对比度
 val themePresets = listOf(
-    // 1. 经典紫 — 优雅、知性（默认主题）
+    // 0. 纸白靛蓝（Calm Paper）— 重设计默认主题：暖纸白 + 单一靛蓝强调色
+    ThemePreset("calm", "纸白靛蓝", "#5B5CE2", "#8D8EFF", false, "#EDEDFC", "#222240", "#B4B5FF", "#B4B5FF", "#FFFFFF", "#18191C"),
+    // 1. 经典紫 — 优雅、知性
     ThemePreset("purple", "经典紫", "#7C4DFF", "#B388FF", false, "#E8EAF6", "#4A148C", "#F3E5F5", "#F3E5F5", "#FFFFFF", "#1E1E2E"),
     // 2. 深海蓝 — 专业、冷静
     ThemePreset("ocean", "深海蓝", "#1565C0", "#64B5F6", false, "#E3F2FD", "#0D47A1", "#BBDEFB", "#BBDEFB", "#FAFCFF", "#0A1929"),

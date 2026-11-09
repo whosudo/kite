@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,19 +54,17 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,14 +72,12 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldDefaults
@@ -97,11 +94,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -137,6 +134,14 @@ import com.example.myapp.testModel
 import com.example.myapp.withKeys
 import com.example.myapp.withKeyRotation
 import com.example.myapp.withMeta
+import com.example.myapp.ui.components.CalmBadge
+import com.example.myapp.ui.components.CalmCard
+import com.example.myapp.ui.components.CalmChip
+import com.example.myapp.ui.components.CalmFilledField
+import com.example.myapp.ui.components.CalmSectionLabel
+import com.example.myapp.ui.components.CalmSegmented
+import com.example.myapp.ui.components.CalmTone
+import com.example.myapp.ui.components.calmToneColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -155,10 +160,6 @@ import kotlinx.coroutines.sync.Semaphore
 //  要按「保存设置」。
 // ═══════════════════════════════════════════════════
 
-private val SuccessGreen = Color(0xFF10B981)
-private val DangerRed = Color(0xFFEF4444)
-private val CoolingAmber = Color(0xFFF59E0B)
-private val UnknownGray = Color(0xFF9CA3AF)
 
 /** 测试并发上限，与抽取前保持一致。 */
 private const val TEST_CONCURRENCY = 5
@@ -491,30 +492,16 @@ fun SettingsDrawer(
             )
 
             Spacer(Modifier.height(12.dp))
-            Divider()
 
-            ScrollableTabRow(
-                selectedTabIndex = selectedTab,
-                modifier = Modifier.fillMaxWidth(),
-                edgePadding = 16.dp,
-                divider = {}
-            ) {
-                listOf("基本配置", "模型管理", "密钥").forEachIndexed { index, title ->
-                    Tab(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        modifier = Modifier.testTag("tab-$index"),
-                        text = {
-                            Text(
-                                title, fontSize = 13.sp,
-                                fontWeight = if (selectedTab == index) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        },
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                    )
-                }
-            }
+            TaggedSegmented(
+                options = listOf("基本配置", "模型管理", "密钥"),
+                selectedIndex = selectedTab,
+                tags = List(3) { "tab-$it" },
+                onSelect = { selectedTab = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            )
+
+            Spacer(Modifier.height(12.dp))
 
             when (selectedTab) {
                 0 -> BasicConfigTab(
@@ -890,11 +877,7 @@ private fun ProviderChips(
     onAddProvider: () -> Unit
 ) {
     Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-        Text(
-            "提供商", fontSize = 11.sp, fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-        )
-        Spacer(Modifier.height(8.dp))
+        CalmSectionLabel("提供商")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             providers.forEachIndexed { index, p ->
                 ProviderChip(
@@ -910,36 +893,60 @@ private fun ProviderChips(
 
 @Composable
 private fun ProviderChip(name: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.clickable { onClick() }
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                name.ifEmpty { "未命名" }, fontSize = 12.sp,
-                color = if (selected) MaterialTheme.colorScheme.onPrimary
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+    CalmChip(text = name.ifEmpty { "未命名" }, selected = selected, onClick = onClick)
 }
 
 @Composable
 private fun AddProviderChip(onClick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         modifier = Modifier.clickable { onClick() }
     ) {
         Icon(
             Icons.Default.Add, "添加",
-            modifier = Modifier.padding(8.dp).size(16.dp),
+            modifier = Modifier.padding(7.dp).size(16.dp),
             tint = MaterialTheme.colorScheme.primary
         )
+    }
+}
+
+/**
+ * 逐项带 testTag 的分段控件：视觉由共享 CalmSegmented 提供，
+ * 但它不暴露逐项 Modifier，而 tab-$index / key-strategy-* 是 instrumented 测试的硬依赖，
+ * 故在其上叠一层**分区完全一致**的透明点击层承接 tag（3dp 内边距 + 2dp 间距 + 等权重）。
+ * 点击行为与底层相同，文案节点仍由 CalmSegmented 渲染。
+ */
+@Composable
+private fun TaggedSegmented(
+    options: List<String>,
+    selectedIndex: Int,
+    tags: List<String>,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier) {
+        CalmSegmented(
+            options = options,
+            selectedIndex = selectedIndex,
+            onSelect = onSelect,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.matchParentSize().padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            options.forEachIndexed { index, _ ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .testTag(tags[index])
+                        .clickable { onSelect(index) }
+                )
+            }
+        }
     }
 }
 
@@ -957,11 +964,12 @@ private fun ConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
         title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = { Text(message, fontSize = 13.sp) },
         confirmButton = {
             TextButton(onClick = onConfirm, modifier = Modifier.testTag(confirmTag)) {
-                Text(confirmLabel, color = DangerRed)
+                Text(confirmLabel, color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
@@ -971,11 +979,12 @@ private fun ConfirmDialog(
 /** 相对时间见 DisplayFormat.kt 的 formatTimeAgo（原先这里有一份带空格的私有实现，
  *  与 SessionSidebar 的无空格版不一致，已合并）。 */
 
-private fun keyStatusColor(status: KeyStatus): Color = when (status) {
-    KeyStatus.OK -> SuccessGreen
-    KeyStatus.COOLING -> CoolingAmber
-    KeyStatus.INVALID -> DangerRed
-    KeyStatus.UNKNOWN -> UnknownGray
+/** 状态 → 语义色调；具体颜色一律经 calmToneColors 从当前主题派生，不再硬编码。 */
+private fun keyStatusTone(status: KeyStatus): CalmTone = when (status) {
+    KeyStatus.OK -> CalmTone.Success
+    KeyStatus.COOLING -> CalmTone.Warning
+    KeyStatus.INVALID -> CalmTone.Danger
+    KeyStatus.UNKNOWN -> CalmTone.Neutral
 }
 
 // ─── Tab 1：基本配置 ─────────────────────────────────
@@ -994,97 +1003,104 @@ private fun BasicConfigTab(
     onSave: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-            )
+    val cs = MaterialTheme.colorScheme
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Info, null,
-                        modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("连接信息", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                OutlinedTextField(
-                    value = editName, onValueChange = onNameChange,
-                    label = { Text("名称") }, modifier = Modifier.fillMaxWidth(), singleLine = true
-                )
-                OutlinedTextField(
-                    value = editBaseUrl, onValueChange = onBaseUrlChange,
-                    label = { Text("Base URL") },
-                    placeholder = { Text("https://api.example.com") },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true
-                )
-
-                // 密钥改到独立 tab 管理，这里只留一行只读摘要 + 跳转入口。
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.fillMaxWidth()
+            CalmCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "API 密钥", fontSize = 11.sp, fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                            )
-                            Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.Info, null,
+                            modifier = Modifier.size(16.dp), tint = cs.primary
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("连接信息", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    CalmFilledField(
+                        label = "名称",
+                        value = editName,
+                        onValueChange = onNameChange
+                    )
+                    CalmFilledField(
+                        label = "Base URL",
+                        value = editBaseUrl,
+                        onValueChange = onBaseUrlChange,
+                        placeholder = "https://api.example.com"
+                    )
+
+                    // 密钥改到独立 tab 管理，这里只留一行只读摘要 + 跳转入口。
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            "API 密钥", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cs.surfaceVariant)
+                                .padding(start = 13.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
                                 keySummary, fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                                modifier = Modifier.testTag("api-key-summary")
+                                color = cs.onSurface.copy(alpha = 0.85f),
+                                modifier = Modifier.weight(1f).testTag("api-key-summary")
                             )
+                            OutlinedButton(
+                                onClick = onManageKeys,
+                                modifier = Modifier.testTag("api-key-manage"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, cs.outlineVariant),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.primary),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) { Text("管理密钥", fontSize = 12.sp) }
                         }
-                        OutlinedButton(
-                            onClick = onManageKeys,
-                            modifier = Modifier.testTag("api-key-manage"),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-                        ) { Text("管理密钥", fontSize = 12.sp) }
                     }
+
+                    ProtocolSelector(protocol = editProtocol, onProtocolChange = onProtocolChange)
                 }
-
-                ProtocolSelector(protocol = editProtocol, onProtocolChange = onProtocolChange)
             }
-        }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(
-                onClick = onSave,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Icon(Icons.Default.Save, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("保存设置", fontSize = 13.sp)
-            }
             if (canDelete) {
                 OutlinedButton(
                     onClick = onDelete,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = DangerRed)
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, cs.error.copy(alpha = 0.4f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error)
                 ) {
-                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp), tint = DangerRed)
+                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp), tint = cs.error)
                     Spacer(Modifier.width(6.dp))
                     Text("删除此提供商", fontSize = 13.sp)
                 }
             }
+
+            // 滚动区底部给悬浮保存按钮让位，避免最后一块内容被盖住
+            Spacer(Modifier.height(64.dp))
+        }
+
+        // 保存按钮底部悬浮全宽主色：不用滚到底就能保存（视觉稿第 7 屏）
+        Button(
+            onClick = onSave,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary)
+        ) {
+            Icon(Icons.Default.Save, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("保存设置", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1093,23 +1109,29 @@ private fun BasicConfigTab(
 @Composable
 private fun ProtocolSelector(protocol: ApiProtocol, onProtocolChange: (ApiProtocol) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            "API 协议", fontSize = 11.sp, fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            "API 协议", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = cs.onSurfaceVariant
         )
         Spacer(Modifier.height(6.dp))
         Box {
             OutlinedButton(
                 onClick = { expanded = true },
                 modifier = Modifier.fillMaxWidth().testTag("protocol-selector"),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.primary)
             ) {
                 Text(
-                    protocol.label, fontSize = 13.sp,
+                    protocol.label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f), textAlign = TextAlign.Start
                 )
-                Icon(Icons.Default.KeyboardArrowDown, null, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Default.KeyboardArrowDown, null,
+                    modifier = Modifier.size(18.dp), tint = cs.onSurfaceVariant
+                )
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 ApiProtocol.values().forEach { option ->
@@ -1133,8 +1155,8 @@ private fun ProtocolSelector(protocol: ApiProtocol, onProtocolChange: (ApiProtoc
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            protocol.hint, fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            protocol.hint, fontSize = 11.sp,
+            color = cs.onSurfaceVariant.copy(alpha = 0.8f)
         )
     }
 }
@@ -1144,11 +1166,10 @@ private fun ProtocolSelector(protocol: ApiProtocol, onProtocolChange: (ApiProtoc
 /** 紧凑搜索框：38dp 高，与「获取模型」同处一行。 */
 @Composable
 private fun ModelSearchField(query: String, onQueryChange: (String) -> Unit) {
-    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+        shape = RoundedCornerShape(13.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier.fillMaxWidth().height(38.dp)
     ) {
         Row(
@@ -1288,7 +1309,7 @@ private fun SelectionAction(
 ) {
     val tint = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-        danger -> DangerRed
+        danger -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.primary
     }
     TextButton(
@@ -1306,17 +1327,10 @@ private fun SelectionAction(
 /** 分组标题。数量并入同一个文本节点，避免与行内「已停用」徽章同名。 */
 @Composable
 private fun ModelGroupHeader(title: String, count: Int) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            "$title · $count",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
-        )
-    }
+    CalmSectionLabel(
+        text = "$title · $count",
+        modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp)
+    )
 }
 
 @Composable
@@ -1335,8 +1349,8 @@ private fun TestSummaryBar(
 
     Spacer(Modifier.height(4.dp))
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -1360,13 +1374,13 @@ private fun TestSummaryBar(
                 TextButton(
                     onClick = onStop,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                ) { Text("停止", fontSize = 11.sp, color = DangerRed) }
+                ) { Text("停止", fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
             } else if (failedModels.isNotEmpty()) {
                 TextButton(
                     onClick = { onRetryFailed(failedModels) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
-                    Text("重试失败(${failedModels.size})", fontSize = 11.sp, color = DangerRed)
+                    Text("重试失败(${failedModels.size})", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -1376,34 +1390,16 @@ private fun TestSummaryBar(
 /** 上下文窗口短格式见 DisplayFormat.kt 的 compactContextLabel（原先这里有一份浮点版，
  *  与 Models.kt 的整数截断版舍入不同，已合并保留更精确的那套）。 */
 
-/** 小圆角徽章（10sp）。 */
-@Composable
-private fun MetaBadge(text: String, tint: Color) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = tint.copy(alpha = 0.12f)
-    ) {
-        Text(
-            text,
-            fontSize = 10.sp,
-            color = tint,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-        )
-    }
-}
-
 /**
  * 模型行的徽章区（紧凑版，服务于 64dp 行高）。
  *
  * 只在确实知道能力时才显示徽章：上下文窗口 > 0 才显示窗口；
  * 视觉 / 推理各自为真才显示。**三项都未知时不显示任何徽章**
  * （未知不等于不支持，所以不写"纯文本"之类的字样）。
- * 停用的模型在此处用灰字标「已停用」。
+ * 停用的模型在此处用灰色徽章标「已停用」。
  */
 @Composable
 private fun ModelMetaBadges(meta: ModelMeta, enabled: Boolean) {
-    val muting = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
     val contextLabel = compactContextLabel(meta.contextWindow)
     val hasBadge = contextLabel.isNotEmpty() || meta.supportsVision || meta.supportsReasoning
     if (!hasBadge && enabled) return
@@ -1413,10 +1409,10 @@ private fun ModelMetaBadges(meta: ModelMeta, enabled: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier.padding(top = 2.dp)
     ) {
-        if (contextLabel.isNotEmpty()) MetaBadge(contextLabel, MaterialTheme.colorScheme.primary)
-        if (meta.supportsVision) MetaBadge("视觉", SuccessGreen)
-        if (meta.supportsReasoning) MetaBadge("推理", MaterialTheme.colorScheme.tertiary)
-        if (!enabled) Text("已停用", fontSize = 10.sp, color = muting)
+        if (contextLabel.isNotEmpty()) CalmBadge(contextLabel, CalmTone.Neutral)
+        if (meta.supportsVision) CalmBadge("视觉", CalmTone.Info)
+        if (meta.supportsReasoning) CalmBadge("推理", CalmTone.Warning)
+        if (!enabled) CalmBadge("已停用", CalmTone.Neutral)
     }
 }
 
@@ -1445,23 +1441,26 @@ private fun ModelRow(
     onDelete: () -> Unit
 ) {
     val showAsCurrent = isChatModel && meta.enabled
-    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    val cs = MaterialTheme.colorScheme
+    val muted = cs.onSurface.copy(alpha = 0.45f)
+    val (successBg, successFg) = calmToneColors(CalmTone.Success)
+    val (dangerBg, dangerFg) = calmToneColors(CalmTone.Danger)
     val barColor = when {
-        showAsCurrent -> MaterialTheme.colorScheme.primary
-        meta.enabled -> SuccessGreen.copy(alpha = 0.7f)
-        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+        showAsCurrent -> cs.primary
+        meta.enabled -> successFg.copy(alpha = 0.7f)
+        else -> cs.outline.copy(alpha = 0.6f)
     }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         color = when {
-            testResult?.success == true -> SuccessGreen.copy(alpha = 0.08f)
-            testResult?.success == false -> DangerRed.copy(alpha = 0.08f)
-            showAsCurrent -> MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+            testResult?.success == true -> successBg
+            testResult?.success == false -> dangerBg
+            showAsCurrent -> cs.primaryContainer.copy(alpha = 0.4f)
+            else -> cs.surface
         },
-        border = if (showAsCurrent) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-        else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
+        border = if (showAsCurrent) BorderStroke(1.dp, cs.primary.copy(alpha = 0.45f))
+        else BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
@@ -1506,16 +1505,28 @@ private fun ModelRow(
             Spacer(Modifier.width(6.dp))
 
             Column(modifier = Modifier.weight(1f).padding(vertical = 8.dp)) {
-                Text(
-                    meta.title(modelName), fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = when {
-                        !meta.enabled -> muted
-                        showAsCurrent -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        meta.title(modelName), fontSize = 13.sp,
+                        fontWeight = if (showAsCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        color = when {
+                            !meta.enabled -> muted
+                            showAsCurrent -> cs.primary
+                            else -> cs.onSurface
+                        },
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    // 置顶状态在行内一眼可见，不只藏在 ⋮ 菜单里
+                    if (meta.pinned) {
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Filled.PushPin, null,
+                            modifier = Modifier.size(12.dp),
+                            tint = cs.primary.copy(alpha = 0.8f)
+                        )
+                    }
+                }
                 if (meta.displayName.isNotBlank() && meta.displayName != modelName) {
                     Text(
                         modelName, fontSize = 10.sp,
@@ -1527,11 +1538,7 @@ private fun ModelRow(
                     ModelMetaBadges(meta = meta, enabled = meta.enabled)
                     if (showAsCurrent) {
                         Spacer(Modifier.width(4.dp))
-                        Text(
-                            "当前使用", fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                            modifier = Modifier.padding(top = 2.dp)
-                        )
+                        Box(Modifier.padding(top = 2.dp)) { CalmBadge("当前使用", CalmTone.Accent) }
                     }
                 }
             }
@@ -1544,7 +1551,7 @@ private fun ModelRow(
                     Text(
                         if (testResult.success) "✓ 通过 ${testResult.latencyMs}ms" else "✗ 失败",
                         fontSize = 10.sp,
-                        color = if (testResult.success) SuccessGreen else DangerRed,
+                        color = if (testResult.success) successFg else dangerFg,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
@@ -1621,9 +1628,9 @@ private fun ModelOverflowMenu(
             DropdownMenuItem(
                 text = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Delete, null, modifier = Modifier.size(15.dp), tint = DangerRed)
+                        Icon(Icons.Default.Delete, null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.width(8.dp))
-                        Text("移除", fontSize = 13.sp, color = DangerRed)
+                        Text("移除", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
                     }
                 },
                 onClick = {
@@ -1660,104 +1667,120 @@ private fun KeysTab(
 ) {
     val keys = provider.effectiveKeys()
     val now = System.currentTimeMillis()
-    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    val cs = MaterialTheme.colorScheme
+    val muted = cs.onSurfaceVariant
     // 读一下 tick：KeyStats 变化后靠它触发重组（值本身不参与渲染）
     val summary = if (tick >= 0) KeyStats.summaryOf(provider, now) else ""
+    val stats = keys.map { KeyStats.of(it.id) }
+    val usable = stats.count { KeyRotationPolicy.isUsable(it, now) }
+    val invalid = stats.count { it.status == KeyStatus.INVALID }
+    val strategies = KeyStrategy.values()
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("密钥", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            OutlinedButton(
-                onClick = onTestAll,
-                enabled = !testing && keys.isNotEmpty(),
-                modifier = Modifier.height(34.dp).testTag("key-test-all"),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-            ) {
-                if (testing) {
-                    CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(4.dp))
-                    Text("${progress.first}/${progress.second}", fontSize = 12.sp)
-                } else {
-                    Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("测试全部", fontSize = 12.sp)
-                }
-            }
-            Spacer(Modifier.width(6.dp))
-            FilledTonalButton(
-                onClick = onAdd,
-                modifier = Modifier.height(34.dp).testTag("key-add"),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
-            ) {
-                Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("添加密钥", fontSize = 12.sp)
-            }
-        }
-
-        Text(summary, fontSize = 11.sp, color = muted, modifier = Modifier.testTag("key-summary"))
-
-        // 轮换策略
-        Column(modifier = Modifier.fillMaxWidth().testTag("key-strategy")) {
-            Text("轮换策略", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = muted)
-            Spacer(Modifier.height(6.dp))
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 顶部状态摘要：数量 + 语义徽章 + 测试全部（视觉稿第 8 屏）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                KeyStrategy.values().forEach { option ->
-                    FilterChip(
-                        selected = provider.keyStrategy == option,
-                        onClick = { onStrategy(option) },
-                        label = { Text(option.label, fontSize = 11.sp) },
-                        modifier = Modifier.testTag("key-strategy-${option.name.lowercase().replace("_", "")}")
+                Text("${keys.size} 个密钥", fontSize = 12.sp, color = muted)
+                if (keys.isNotEmpty()) {
+                    CalmBadge("$usable 可用", CalmTone.Success)
+                    if (invalid > 0) CalmBadge("$invalid 失败", CalmTone.Danger)
+                }
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(
+                    onClick = onTestAll,
+                    enabled = !testing && keys.isNotEmpty(),
+                    modifier = Modifier.height(34.dp).testTag("key-test-all"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, cs.outlineVariant),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.onSurfaceVariant),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    if (testing) {
+                        CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(4.dp))
+                        Text("${progress.first}/${progress.second}", fontSize = 12.sp)
+                    } else {
+                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("测试全部", fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Text(
+                summary, fontSize = 11.sp, color = muted.copy(alpha = 0.8f),
+                modifier = Modifier.testTag("key-summary")
+            )
+
+            // 轮换策略：卡片 + 分段控件
+            CalmCard(modifier = Modifier.fillMaxWidth().testTag("key-strategy")) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("轮换策略", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = muted)
+                    Spacer(Modifier.height(8.dp))
+                    TaggedSegmented(
+                        options = strategies.map { it.label },
+                        selectedIndex = strategies.indexOf(provider.keyStrategy).coerceAtLeast(0),
+                        tags = strategies.map { "key-strategy-${it.name.lowercase().replace("_", "")}" },
+                        onSelect = { onStrategy(strategies[it]) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(provider.keyStrategy.hint, fontSize = 11.sp, color = muted.copy(alpha = 0.8f))
+                }
+            }
+
+            if (keys.isEmpty()) {
+                CalmCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text("还没有密钥，点下方按钮添加", fontSize = 13.sp, color = muted)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "添加多条密钥后，请求会按上面的策略自动轮换：某条失败（401/403/429/5xx）时自动换下一条重试。",
+                            fontSize = 11.sp, color = muted.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+            } else {
+                keys.forEachIndexed { index, entry ->
+                    KeyRow(
+                        entry = entry,
+                        index = index,
+                        stat = KeyStats.of(entry.id),
+                        testing = testing,
+                        now = now,
+                        onEdit = { onEdit(entry) },
+                        onToggle = { enabled -> onToggle(entry, enabled) },
+                        onTest = { onTestOne(entry) },
+                        onDelete = { onDelete(entry) }
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                provider.keyStrategy.hint, fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-            )
+
+            // 滚动区底部给固定的「添加密钥」按钮让位
+            Spacer(Modifier.height(64.dp))
         }
 
-        Divider()
-
-        if (keys.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text("还没有密钥，点下方按钮添加", fontSize = 13.sp, color = muted)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "添加多条密钥后，请求会按上面的策略自动轮换：某条失败（401/403/429/5xx）时自动换下一条重试。",
-                        fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                    )
-                }
-            }
-        } else {
-            keys.forEachIndexed { index, entry ->
-                KeyRow(
-                    entry = entry,
-                    index = index,
-                    stat = KeyStats.of(entry.id),
-                    testing = testing,
-                    now = now,
-                    onEdit = { onEdit(entry) },
-                    onToggle = { enabled -> onToggle(entry, enabled) },
-                    onTest = { onTestOne(entry) },
-                    onDelete = { onDelete(entry) }
-                )
-            }
+        Button(
+            onClick = onAdd,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .height(48.dp)
+                .testTag("key-add"),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = cs.primary, contentColor = cs.onPrimary)
+        ) {
+            Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("添加密钥", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -1774,8 +1797,11 @@ private fun KeyRow(
     onTest: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val statusColor = keyStatusColor(stat.status)
-    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
+    val cs = MaterialTheme.colorScheme
+    val muted = cs.onSurfaceVariant
+    val statusTone = if (entry.enabled) keyStatusTone(stat.status) else CalmTone.Neutral
+    val statusColor = calmToneColors(statusTone).second
+    val (errorBg, errorFg) = calmToneColors(CalmTone.Danger)
 
     val detail = buildList {
         if (stat.latencyMs > 0) add("${stat.latencyMs}ms")
@@ -1789,64 +1815,75 @@ private fun KeyRow(
         }
     }.joinToString(" · ")
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 12.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(if (entry.enabled) statusColor else UnknownGray)
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+    CalmCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 12.dp, bottom = 14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusColor)
+                )
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        entry.displayName(index), fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (entry.enabled) MaterialTheme.colorScheme.onSurface else muted,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                        entry.displayName(index), fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (entry.enabled) cs.onSurface else muted,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(
-                        if (entry.enabled) stat.status.label else "已停用",
-                        fontSize = 10.sp, color = if (entry.enabled) statusColor else muted
-                    )
+                    CalmBadge(if (entry.enabled) stat.status.label else "已停用", statusTone)
                 }
+                KeyOverflowMenu(
+                    entry = entry,
+                    testing = testing,
+                    onEditLabel = onEdit,
+                    onEditKey = onEdit,
+                    onToggle = { onToggle(!entry.enabled) },
+                    onTest = onTest,
+                    onDelete = onDelete
+                )
+            }
+            Text(
+                entry.masked(), fontSize = 12.sp, color = muted,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+            )
+            if (detail.isNotEmpty()) {
                 Text(
-                    entry.masked(), fontSize = 10.sp, color = muted,
+                    detail, fontSize = 11.sp,
+                    color = muted.copy(alpha = 0.8f),
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                if (detail.isNotEmpty()) {
-                    Text(
-                        detail, fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+            }
+            if (stat.lastError.isNotBlank()) {
+                // 错误收进软红圆角容器、自然换行，不再裸红字溢出
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp, end = 10.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(errorBg)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Warning, null,
+                        modifier = Modifier.size(13.dp).padding(top = 1.dp),
+                        tint = errorFg
                     )
-                }
-                if (stat.lastError.isNotBlank()) {
-                    Text(
-                        stat.lastError, fontSize = 10.sp, color = DangerRed,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
+                    Text(stat.lastError, fontSize = 11.sp, color = errorFg)
                 }
             }
-            KeyOverflowMenu(
-                entry = entry,
-                testing = testing,
-                onEditLabel = onEdit,
-                onEditKey = onEdit,
-                onToggle = { onToggle(!entry.enabled) },
-                onTest = onTest,
-                onDelete = onDelete
-            )
         }
     }
 }
@@ -1906,7 +1943,7 @@ private fun KeyOverflowMenu(
                 modifier = Modifier.testTag("key-menu-toggle-${entry.id}")
             )
             DropdownMenuItem(
-                text = { Text("删除", fontSize = 13.sp, color = DangerRed) },
+                text = { Text("删除", fontSize = 13.sp, color = MaterialTheme.colorScheme.error) },
                 onClick = {
                     expanded = false
                     onDelete()
@@ -1935,6 +1972,7 @@ private fun KeyEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
         title = {
             Column {
                 Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1947,7 +1985,7 @@ private fun KeyEditDialog(
                 if (showError) {
                     Text(
                         "密钥不能为空",
-                        fontSize = 11.sp, color = DangerRed,
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(top = 4.dp).testTag("key-dialog-error")
                     )
                 }

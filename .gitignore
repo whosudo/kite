@@ -26,3 +26,5 @@ local.properties.winbak
 
 # 界面截图（无头模拟器验证产物，不入库）
 /screenshots/
+
+*.apk

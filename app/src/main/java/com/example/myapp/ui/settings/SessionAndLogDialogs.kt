@@ -2,13 +2,10 @@ package com.example.myapp.ui.settings
 
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,16 +30,14 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -68,8 +63,14 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.myapp.LogEntry
 import com.example.myapp.LogStore
 import com.example.myapp.SessionSettings
-import com.example.myapp.ThinkingMode
 import com.example.myapp.copyImageToInternal
+import com.example.myapp.ui.components.CalmBadge
+import com.example.myapp.ui.components.CalmCard
+import com.example.myapp.ui.components.CalmChip
+import com.example.myapp.ui.components.CalmSectionLabel
+import com.example.myapp.ui.components.CalmSegmented
+import com.example.myapp.ui.components.CalmSwitchRow
+import com.example.myapp.ui.components.CalmTone
 
 // ═══════════════════ 会话设置 / 日志查看弹窗 ═══════════════════
 //
@@ -160,7 +161,7 @@ fun SessionSettingsDialog(
     }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxSize().padding(top = 48.dp),
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = MaterialTheme.colorScheme.background
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -176,147 +177,119 @@ fun SessionSettingsDialog(
                         Icon(Icons.Default.Close, "关闭")
                     }
                 }
-                Divider()
                 Column(
                     modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // 上下文消息数量
-                    SettingSliderWithInput("上下文消息数 (0=无限制)",
-                        value = ctxLimit.toInt().toString(),
-                        onValueChange = { ctxLimit = it.toFloat().coerceIn(0f, 1000f) },
-                        sliderValue = ctxLimit,
-                        onSliderChange = { ctxLimit = it },
-                        valueRange = 0f..1000f, steps = 99)
-                    // 温度
-                    SettingSliderWithInput("温度 (Temperature)",
-                        value = String.format("%.2f", temp),
-                        onValueChange = { temp = it.toFloatOrNull()?.coerceIn(0f, 2f) ?: temp },
-                        sliderValue = temp,
-                        onSliderChange = { temp = String.format("%.2f", it).toFloat() },
-                        valueRange = 0f..2f, steps = 19)
-                    // Top P
-                    SettingSliderWithInput("Top P",
-                        value = String.format("%.2f", topP),
-                        onValueChange = { topP = it.toFloatOrNull()?.coerceIn(0f, 1f) ?: topP },
-                        sliderValue = topP,
-                        onSliderChange = { topP = String.format("%.2f", it).toFloat() },
-                        valueRange = 0f..1f, steps = 9)
-                    // 最大输出 token
-                    SettingSliderWithInput("最大输出 Token",
-                        value = maxTok.toInt().toString(),
-                        onValueChange = { maxTok = it.toFloatOrNull()?.coerceIn(256f, 128000f) ?: maxTok },
-                        sliderValue = maxTok,
-                        onSliderChange = { maxTok = it },
-                        valueRange = 256f..128000f, steps = 99)
-                    // 流式输出
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text("流式输出", fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Switch(checked = stream, onCheckedChange = { stream = it })
-                    }
-                    // 自动生成回复选项
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("自动生成回复选项", fontSize = 14.sp)
-                            Text("AI 回答后自动生成 3 个回复建议", fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                    CalmSectionLabel("生成参数")
+                    CalmCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            // 上下文消息数量（0 显示为「不限」）
+                            SettingSliderWithInput("上下文消息数 (0=无限制)",
+                                value = if (ctxLimit.toInt() == 0) "不限" else ctxLimit.toInt().toString(),
+                                onValueChange = { ctxLimit = it.toFloatOrNull()?.coerceIn(0f, 1000f) ?: ctxLimit },
+                                sliderValue = ctxLimit,
+                                onSliderChange = { ctxLimit = it },
+                                valueRange = 0f..1000f, steps = 99)
+                            // 温度
+                            SettingSliderWithInput("温度 (Temperature)",
+                                value = String.format("%.2f", temp),
+                                onValueChange = { temp = it.toFloatOrNull()?.coerceIn(0f, 2f) ?: temp },
+                                sliderValue = temp,
+                                onSliderChange = { temp = String.format("%.2f", it).toFloat() },
+                                valueRange = 0f..2f, steps = 19)
+                            // Top P
+                            SettingSliderWithInput("Top P",
+                                value = String.format("%.2f", topP),
+                                onValueChange = { topP = it.toFloatOrNull()?.coerceIn(0f, 1f) ?: topP },
+                                sliderValue = topP,
+                                onSliderChange = { topP = String.format("%.2f", it).toFloat() },
+                                valueRange = 0f..1f, steps = 9)
+                            // 最大输出 token
+                            SettingSliderWithInput("最大输出 Token",
+                                value = maxTok.toInt().toString(),
+                                onValueChange = { maxTok = it.toFloatOrNull()?.coerceIn(256f, 128000f) ?: maxTok },
+                                sliderValue = maxTok,
+                                onSliderChange = { maxTok = it },
+                                valueRange = 256f..128000f, steps = 99)
                         }
-                        Switch(checked = autoReplies, onCheckedChange = { autoReplies = it })
                     }
-                    // 插入当前时间
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("插入当前时间", fontSize = 14.sp)
-                            Text("发送消息时自动附带当前时间信息", fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                    CalmSectionLabel("行为")
+                    CalmCard(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            // 流式输出
+                            CalmSwitchRow("流式输出", stream, { stream = it })
+                            // 自动生成回复选项
+                            CalmSwitchRow("自动生成回复选项", autoReplies, { autoReplies = it },
+                                subtitle = "AI 回答后自动生成 3 个回复建议")
+                            // 插入当前时间
+                            CalmSwitchRow("插入当前时间", incTime, { incTime = it },
+                                subtitle = "发送消息时自动附带当前时间信息")
                         }
-                        Switch(checked = incTime, onCheckedChange = { incTime = it })
                     }
-                    Divider()
-                    // Agent 能力
-                    Text("Agent 能力", fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                    // Agent 引擎（原生工具循环：搜索/读网页/计算/读文档 + 应用控制）
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Agent 引擎", fontSize = 14.sp)
-                            Text("AI 自主调用工具：联网搜索、读网页、计算、读文档", fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-                        }
-                        Switch(checked = agentMode, onCheckedChange = { agentMode = it })
-                    }
-                    if (agentMode) {
-                        SettingSliderWithInput("最大工具轮数",
-                            value = agentMaxRounds.toInt().toString(),
-                            onValueChange = { agentMaxRounds = it.toFloatOrNull()?.coerceIn(1f, 20f) ?: agentMaxRounds },
-                            sliderValue = agentMaxRounds,
-                            onSliderChange = { agentMaxRounds = it },
-                            valueRange = 1f..20f, steps = 18)
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("应用控制工具", fontSize = 14.sp)
-                                Text("允许 AI 增改预设、切换主题/模型、调整会话参数", fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-                            }
-                            Switch(checked = appControl, onCheckedChange = { appControl = it })
-                        }
-                        Text("操作审批", fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()) {
-                            listOf("auto" to "全自动", "dangerous" to "危险确认", "all" to "全部确认").forEach { (key, label) ->
-                                val selected = approvalPolicy == key
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                                    modifier = Modifier.weight(1f).clickable { approvalPolicy = key }
-                                ) {
-                                    Text(label, fontSize = 12.sp, textAlign = TextAlign.Center,
-                                        color = if (selected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                    CalmSectionLabel("Agent 能力")
+                    CalmCard(modifier = Modifier.fillMaxWidth()) {
+                        Column {
+                            // Agent 引擎（原生工具循环：搜索/读网页/计算/读文档 + 应用控制）
+                            CalmSwitchRow("Agent 引擎", agentMode, { agentMode = it },
+                                subtitle = "AI 自主调用工具：联网搜索、读网页、计算、读文档")
+                            if (agentMode) {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    SettingSliderWithInput("最大工具轮数",
+                                        value = agentMaxRounds.toInt().toString(),
+                                        onValueChange = { agentMaxRounds = it.toFloatOrNull()?.coerceIn(1f, 20f) ?: agentMaxRounds },
+                                        sliderValue = agentMaxRounds,
+                                        onSliderChange = { agentMaxRounds = it },
+                                        valueRange = 1f..20f, steps = 18)
                                 }
+                                CalmSwitchRow("应用控制工具", appControl, { appControl = it },
+                                    subtitle = "允许 AI 增改预设、切换主题/模型、调整会话参数")
+                                Text("操作审批", fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 6.dp))
+                                val approvalOptions = listOf("auto" to "全自动", "dangerous" to "危险确认", "all" to "全部确认")
+                                CalmSegmented(
+                                    options = approvalOptions.map { it.second },
+                                    selectedIndex = approvalOptions.indexOfFirst { it.first == approvalPolicy }.coerceAtLeast(0),
+                                    onSelect = { approvalPolicy = approvalOptions[it].first },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                                )
+                                Text("危险确认：写入/删除类操作需你确认；搜索/计算/切主题等可逆操作自动执行", fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp))
                             }
                         }
-                        Text("危险确认：写入/删除类操作需你确认；搜索/计算/切主题等可逆操作自动执行", fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
                     }
-                    Divider()
-                    Text("头像与背景", fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                    // 头像设置
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        AvatarPicker("用户头像", userAv) { userAvatarLauncher.launch("image/*") }
-                        AvatarPicker("AI 头像", aiAv) { aiAvatarLauncher.launch("image/*") }
-                    }
-                    // 背景图片
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth().clickable { bgLauncher.launch("image/*") }
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Info, null, modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("聊天背景图片", fontSize = 14.sp, modifier = Modifier.weight(1f))
-                            if (bgPath.isNotEmpty()) {
-                                Text("已设置", fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Default.Clear, "清除", modifier = Modifier.size(16.dp)
-                                    .clickable { bgPath = "" },
-                                    tint = MaterialTheme.colorScheme.error)
-                            } else {
-                                Text("点击设置", fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                    CalmSectionLabel("头像与背景")
+                    CalmCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            // 头像设置
+                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                AvatarPicker("用户头像", userAv) { userAvatarLauncher.launch("image/*") }
+                                AvatarPicker("AI 头像", aiAv) { aiAvatarLauncher.launch("image/*") }
+                            }
+                            // 背景图片
+                            Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .clickable { bgLauncher.launch("image/*") }
+                                .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Info, null, modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text("聊天背景图片", fontSize = 14.sp, modifier = Modifier.weight(1f))
+                                if (bgPath.isNotEmpty()) {
+                                    Text("已设置", fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(Icons.Default.Clear, "清除", modifier = Modifier.size(16.dp)
+                                        .clickable { bgPath = "" },
+                                        tint = MaterialTheme.colorScheme.error)
+                                } else {
+                                    Text("点击设置", fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                                }
                             }
                         }
                     }
@@ -327,6 +300,10 @@ fun SessionSettingsDialog(
     }
 }
 
+/**
+ * CalmSliderRow 同款视觉（标签 + 数值胶囊 + 细轨滑杆），但胶囊保留可编辑输入：
+ * 精确数值（如 maxTokens=32768）在 steps=99 的滑杆上不可达，纯展示胶囊会丢功能。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingSliderWithInput(
@@ -338,43 +315,42 @@ private fun SettingSliderWithInput(
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int
 ) {
-    Column {
-        Text(label, fontSize = 14.sp)
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Slider(
-                value = sliderValue,
-                onValueChange = { onSliderChange(it); onValueChange(it.toString()) },
-                valueRange = valueRange,
-                steps = steps,
-                modifier = Modifier.weight(1f)
-            )
+    val cs = MaterialTheme.colorScheme
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.width(72.dp)
-            ) {
-                TextField(
-                    value = value,
-                    onValueChange = { onValueChange(it) },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    ),
-                    colors = TextFieldDefaults.textFieldColors(
-                        containerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent
-                    ),
-                    modifier = Modifier.height(48.dp)
-                )
-            }
+            TextField(
+                value = value,
+                onValueChange = { onValueChange(it) },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                ),
+                shape = RoundedCornerShape(8.dp),
+                colors = TextFieldDefaults.textFieldColors(
+                    containerColor = cs.surfaceVariant,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent
+                ),
+                modifier = Modifier.width(76.dp).height(48.dp)
+            )
         }
+        Slider(
+            value = sliderValue,
+            onValueChange = { onSliderChange(it); onValueChange(it.toString()) },
+            valueRange = valueRange,
+            steps = steps,
+            colors = SliderDefaults.colors(
+                thumbColor = cs.primary,
+                activeTrackColor = cs.primary,
+                inactiveTrackColor = cs.surfaceVariant
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
@@ -425,7 +401,7 @@ fun LogViewerDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.fillMaxSize().padding(top = 48.dp),
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = MaterialTheme.colorScheme.background
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -455,22 +431,10 @@ fun LogViewerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(null to "全部", "ERROR" to "错误", "WARN" to "警告", "INFO" to "信息").forEach { (level, label) ->
-                        val isSelected = selectedLevel == level
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.clickable { selectedLevel = level }
-                        ) {
-                            Text(label, fontSize = 12.sp,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                        }
+                        CalmChip(label, selected = selectedLevel == level) { selectedLevel = level }
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                Divider()
                 // 日志列表
                 if (filteredLogs.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -480,24 +444,15 @@ fun LogViewerDialog(
                 } else {
                     LazyColumn(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         items(filteredLogs.reversed()) { entry ->
-                            val levelColor = when (entry.level) {
-                                "ERROR" -> MaterialTheme.colorScheme.error
-                                "WARN" -> Color(0xFFFF9800)
-                                else -> MaterialTheme.colorScheme.primary
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                            CalmCard(
+                                corner = 14.dp,
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                    .clip(RoundedCornerShape(14.dp))
                                     .clickable { selectedEntry = entry }
                             ) {
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(shape = RoundedCornerShape(4.dp), color = levelColor.copy(alpha = 0.15f)) {
-                                            Text(entry.level, fontSize = 9.sp, fontWeight = FontWeight.Bold,
-                                                color = levelColor,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                        }
+                                        CalmBadge(entry.level, levelTone(entry.level))
                                         Spacer(Modifier.width(8.dp))
                                         Text(entry.tag, fontSize = 11.sp, fontWeight = FontWeight.Medium,
                                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
@@ -540,7 +495,7 @@ fun LogViewerDialog(
         Dialog(onDismissRequest = { selectedEntry = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
                 modifier = Modifier.fillMaxSize().padding(top = 48.dp),
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
                 color = MaterialTheme.colorScheme.background
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
@@ -548,16 +503,7 @@ fun LogViewerDialog(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val levelColor = when (entry.level) {
-                            "ERROR" -> MaterialTheme.colorScheme.error
-                            "WARN" -> Color(0xFFFF9800)
-                            else -> MaterialTheme.colorScheme.primary
-                        }
-                        Surface(shape = RoundedCornerShape(4.dp), color = levelColor.copy(alpha = 0.15f)) {
-                            Text(entry.level, fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                color = levelColor,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
-                        }
+                        CalmBadge(entry.level, levelTone(entry.level))
                         Spacer(Modifier.width(8.dp))
                         Text(entry.tag, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f))
@@ -568,7 +514,6 @@ fun LogViewerDialog(
                         Spacer(Modifier.width(8.dp))
                         IconButton(onClick = { selectedEntry = null }) { Icon(Icons.Default.Close, "关闭") }
                     }
-                    Divider()
                     Column(
                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -589,16 +534,19 @@ fun LogViewerDialog(
     }
 }
 
+/** 日志级别 → 语义色（替代原先硬编码的橙色 WARN）。 */
+private fun levelTone(level: String): CalmTone = when (level) {
+    "ERROR" -> CalmTone.Danger
+    "WARN" -> CalmTone.Warning
+    else -> CalmTone.Accent
+}
+
 @Composable
 private fun DetailSection(title: String, content: String, color: Color) {
     Column {
         Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = color)
         Spacer(Modifier.height(6.dp))
-        Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        CalmCard(corner = 12.dp, modifier = Modifier.fillMaxWidth()) {
             Text(content, fontSize = 12.sp, lineHeight = 18.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
                 modifier = Modifier.padding(12.dp))

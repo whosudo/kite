@@ -25,6 +25,39 @@ private fun parseColorOrNull(hex: String): Color? {
     } catch (_: Exception) { null }
 }
 
+// Calm Paper 设计令牌：暖纸白 / 纯夜黑 + 靖蓝强调色，中性灰边框（不走 primary 淡化的老路）
+private fun calmColorScheme(dark: Boolean) = if (dark) {
+    darkColorScheme(
+        primary = Color(0xFF8D8EFF), onPrimary = Color(0xFF101113),
+        primaryContainer = Color(0xFF222240), onPrimaryContainer = Color(0xFFB4B5FF),
+        secondary = Color(0xFF8D8EFF), onSecondary = Color(0xFF101113),
+        secondaryContainer = Color(0xFF222240), onSecondaryContainer = Color(0xFFB4B5FF),
+        tertiary = Color(0xFF2DD4BF), onTertiary = Color(0xFF101113),
+        background = Color(0xFF101113), onBackground = Color(0xFFF1F1EE),
+        surface = Color(0xFF18191C), onSurface = Color(0xFFF1F1EE),
+        surfaceVariant = Color(0xFF1F2024), onSurfaceVariant = Color(0xFF9B9BA2),
+        surfaceTint = Color.Transparent,
+        outline = Color(0xFF33343A), outlineVariant = Color(0xFF26272B),
+        error = Color(0xFFF87171), onError = Color(0xFF101113),
+        errorContainer = Color(0xFF301616), onErrorContainer = Color(0xFFFCA5A5)
+    )
+} else {
+    lightColorScheme(
+        primary = Color(0xFF5B5CE2), onPrimary = Color(0xFFFFFFFF),
+        primaryContainer = Color(0xFFEDEDFC), onPrimaryContainer = Color(0xFF4646C8),
+        secondary = Color(0xFF5B5CE2), onSecondary = Color(0xFFFFFFFF),
+        secondaryContainer = Color(0xFFEDEDFC), onSecondaryContainer = Color(0xFF4646C8),
+        tertiary = Color(0xFF0D9488), onTertiary = Color(0xFFFFFFFF),
+        background = Color(0xFFF7F7F4), onBackground = Color(0xFF1B1B18),
+        surface = Color(0xFFFFFFFF), onSurface = Color(0xFF1B1B18),
+        surfaceVariant = Color(0xFFF1F1ED), onSurfaceVariant = Color(0xFF6E6E67),
+        surfaceTint = Color.Transparent,
+        outline = Color(0xFFD8D8D1), outlineVariant = Color(0xFFE6E6E0),
+        error = Color(0xFFDC2626), onError = Color(0xFFFFFFFF),
+        errorContainer = Color(0xFFFDEDED), onErrorContainer = Color(0xFFB91C1C)
+    )
+}
+
 @Composable
 fun MyAppTheme(
     appConfig: AppConfig = AppConfig(),
@@ -37,6 +70,7 @@ fun MyAppTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+        appConfig.themeId == "calm" -> calmColorScheme(darkTheme)
         else -> {
             val preset = themePresets.find { it.id == appConfig.themeId }
             val isCustom = appConfig.themeId == "custom"

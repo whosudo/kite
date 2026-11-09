@@ -1,16 +1,20 @@
 package com.example.myapp.ui.settings
 
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,17 +25,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -39,9 +44,7 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Divider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,10 +53,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,8 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -79,6 +79,14 @@ import com.example.myapp.PresetTemplate
 import com.example.myapp.builtInRolePresets
 import com.example.myapp.data.PresetRepository
 import com.example.myapp.importCharaCard
+import com.example.myapp.ui.components.CalmBadge
+import com.example.myapp.ui.components.CalmCard
+import com.example.myapp.ui.components.CalmChip
+import com.example.myapp.ui.components.CalmFilledField
+import com.example.myapp.ui.components.CalmSearchField
+import com.example.myapp.ui.components.CalmSectionLabel
+import com.example.myapp.ui.components.CalmTone
+import com.example.myapp.ui.components.calmToneColors
 
 // ═══════════════════════ 角色预设弹窗 ═══════════════════════
 //
@@ -140,172 +148,64 @@ fun RolePresetSelectorDialog(
                     }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, "关闭") }
                 }
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(44.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize().padding(start = 14.dp, end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
-                        Spacer(Modifier.width(8.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (searchQuery.isEmpty()) {
-                                Text("搜索预设角色", fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f))
-                            }
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
-                                textStyle = androidx.compose.ui.text.TextStyle(
-                                    fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
-                                Icon(Icons.Default.Close, "清除", modifier = Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-                            }
+                    CalmSearchField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = "搜索预设角色",
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Close, "清除", modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                // Tab index: 0=自定义, 1=全部, 2+=categories
-                val currentTabIndex = when {
-                    showCustomOnly -> 0
-                    selectedCategory == null -> 1
-                    else -> categories.indexOf(selectedCategory) + 2
-                }
-                ScrollableTabRow(
-                    selectedTabIndex = currentTabIndex,
-                    modifier = Modifier.fillMaxWidth(),
-                    edgePadding = 16.dp,
-                    divider = {}
+                Spacer(Modifier.height(10.dp))
+                // 分类过滤 chips：自定义 / 全部 / 各分类，横向滑动
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Tab(
-                        selected = showCustomOnly,
-                        onClick = { showCustomOnly = true; selectedCategory = null },
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    ) {
-                        Text("自定义", fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp),
-                            color = if (showCustomOnly) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-                    }
-                    Tab(
-                        selected = !showCustomOnly && selectedCategory == null,
-                        onClick = { showCustomOnly = false; selectedCategory = null },
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    ) {
-                        Text("全部", fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp),
-                            color = if (!showCustomOnly && selectedCategory == null) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-                    }
+                    CalmChip("自定义", selected = showCustomOnly,
+                        onClick = { showCustomOnly = true; selectedCategory = null })
+                    CalmChip("全部", selected = !showCustomOnly && selectedCategory == null,
+                        onClick = { showCustomOnly = false; selectedCategory = null })
                     categories.forEach { cat ->
-                        Tab(
-                            selected = !showCustomOnly && selectedCategory == cat,
-                            onClick = { showCustomOnly = false; selectedCategory = cat },
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        ) {
-                            Text(cat, fontSize = 12.sp, modifier = Modifier.padding(vertical = 10.dp),
-                                color = if (!showCustomOnly && selectedCategory == cat) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
-                        }
+                        CalmChip(cat, selected = !showCustomOnly && selectedCategory == cat,
+                            onClick = { showCustomOnly = false; selectedCategory = cat })
                     }
                 }
-                Divider()
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                Spacer(Modifier.height(10.dp))
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     items(filteredPresets) { preset ->
-                        val isSelected = preset.id == currentPresetId
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelect(preset.id) }
-                                .padding(horizontal = 12.dp, vertical = 3.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isSelected) {
-                                        Icon(Icons.Default.Check, null, modifier = Modifier.size(20.dp),
-                                            tint = MaterialTheme.colorScheme.onPrimary)
-                                    } else {
-                                        Text(preset.name.take(1), fontSize = 16.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(preset.name, fontSize = 14.sp,
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false))
-                                        Spacer(Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                                        ) {
-                                            Text(preset.category, fontSize = 9.sp,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer)
-                                        }
-                                        if (preset.isBuiltIn) {
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("内置", fontSize = 9.sp,
-                                                color = MaterialTheme.colorScheme.outline,
-                                                modifier = Modifier
-                                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.1f), RoundedCornerShape(3.dp))
-                                                    .padding(horizontal = 4.dp, vertical = 1.dp))
-                                        }
-                                    }
-                                    if (preset.description.isNotEmpty()) {
-                                        Text(preset.description, fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 1.dp))
-                                    }
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                val isDefault = preset.id == defaultPresetId
-                                IconButton(onClick = {
-                                    defaultPresetId = if (isDefault) "" else preset.id
-                                    presets.setDefaultPresetId(defaultPresetId)
-                                }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = if (isDefault) Color(0xFFF59E0B)
-                                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f))
-                                }
-                                IconButton(onClick = { onEditPreset(preset.id) },
-                                    modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.Edit, "编辑预设", modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-                                }
-                            }
-                        }
+                        PresetGridCard(
+                            preset = preset,
+                            isSelected = preset.id == currentPresetId,
+                            isDefault = preset.id == defaultPresetId,
+                            onSelect = { onSelect(preset.id) },
+                            onToggleDefault = {
+                                defaultPresetId = if (preset.id == defaultPresetId) "" else preset.id
+                                presets.setDefaultPresetId(defaultPresetId)
+                            },
+                            onEdit = { onEditPreset(preset.id) }
+                        )
                     }
                     if (filteredPresets.isEmpty()) {
-                        item {
+                        item(span = { GridItemSpan(2) }) {
                             Text("没有匹配的预设", fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
                                 modifier = Modifier.fillMaxWidth().padding(32.dp),
@@ -313,6 +213,95 @@ fun RolePresetSelectorDialog(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 选择器双列网格的单个预设卡片：头像 + 名称 + 两行简介 + 徽章；使用中强调描边。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PresetGridCard(
+    preset: PresetTemplate,
+    isSelected: Boolean,
+    isDefault: Boolean,
+    onSelect: () -> Unit,
+    onToggleDefault: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    val cardModifier = Modifier.fillMaxWidth().clip(shape).clickable(onClick = onSelect)
+    val content: @Composable () -> Unit = {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PresetAvatar(preset)
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onToggleDefault, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
+                        modifier = Modifier.size(16.dp),
+                        tint = if (isDefault) calmToneColors(CalmTone.Warning).second
+                        else cs.onSurface.copy(alpha = 0.25f))
+                }
+                IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Edit, "编辑预设", modifier = Modifier.size(16.dp),
+                        tint = cs.onSurface.copy(alpha = 0.4f))
+                }
+            }
+            Text(preset.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 10.dp))
+            if (preset.description.isNotEmpty()) {
+                Text(preset.description, fontSize = 11.sp, lineHeight = 16.sp,
+                    color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp))
+            }
+            FlowRow(
+                modifier = Modifier.padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isSelected) CalmBadge("使用中", CalmTone.Accent)
+                CalmBadge(preset.category)
+                if (preset.isBuiltIn) CalmBadge("内置")
+            }
+        }
+    }
+    if (isSelected) {
+        Surface(
+            modifier = cardModifier,
+            shape = shape,
+            color = cs.primaryContainer.copy(alpha = 0.35f),
+            border = BorderStroke(1.5.dp, cs.primary)
+        ) { content() }
+    } else {
+        CalmCard(modifier = cardModifier) { content() }
+    }
+}
+
+/** 预设头像：avatarPath 图片优先，否则分类 emoji，再否则名称首字；圆角方块软底。 */
+@Composable
+private fun PresetAvatar(preset: PresetTemplate) {
+    val tones = listOf(CalmTone.Accent, CalmTone.Info, CalmTone.Success, CalmTone.Warning, CalmTone.Danger)
+    val (bg, fg) = calmToneColors(tones[(preset.category.hashCode() ushr 1) % tones.size])
+    val bmp = remember(preset.avatarPath) {
+        if (preset.avatarPath.isNotEmpty())
+            try { BitmapFactory.decodeFile(preset.avatarPath) } catch (_: Exception) { null }
+        else null
+    }
+    Box(
+        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(bg),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(bitmap = bmp.asImageBitmap(), contentDescription = null,
+                contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            val emoji = preset.category.substringBefore(' ')
+            if (emoji != preset.category && emoji.isNotEmpty()) {
+                Text(emoji, fontSize = 20.sp)
+            } else {
+                Text(preset.name.take(1), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = fg)
             }
         }
     }
@@ -472,75 +461,81 @@ fun RolePresetManagerDialog(
                     modifier = Modifier.weight(1f)
                 )
             }
-            Divider()
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                CalmFilledField(
+                    label = "预设名称 *",
                     value = editName, onValueChange = { editName = it },
-                    label = { Text("预设名称 *") },
-                    modifier = Modifier.weight(1f), singleLine = true
+                    modifier = Modifier.weight(1f)
                 )
                 var categoryExpanded by remember { mutableStateOf(false) }
                 val allCategories = builtInRolePresets.map { it.category }.distinct()
-                Box(modifier = Modifier.width(120.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth().height(56.dp).clickable { categoryExpanded = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                Column(modifier = Modifier.width(120.dp)) {
+                    Text("分类", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp))
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().height(56.dp)
+                                .clip(RoundedCornerShape(12.dp)).clickable { categoryExpanded = true }
                         ) {
-                            Text(editCategory, fontSize = 14.sp,
-                                modifier = Modifier.weight(1f))
-                            Icon(Icons.Default.KeyboardArrowDown, null,
-                                modifier = Modifier.size(18.dp))
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(editCategory, fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f))
+                                Icon(Icons.Default.KeyboardArrowDown, null,
+                                    modifier = Modifier.size(18.dp))
+                            }
                         }
-                    }
-                    DropdownMenu(
-                        expanded = categoryExpanded,
-                        onDismissRequest = { categoryExpanded = false }
-                    ) {
-                        allCategories.forEach { cat ->
-                            DropdownMenuItem(
-                                text = { Text(cat) },
-                                onClick = {
-                                    editCategory = cat
-                                    categoryExpanded = false
-                                }
-                            )
+                        DropdownMenu(
+                            expanded = categoryExpanded,
+                            onDismissRequest = { categoryExpanded = false }
+                        ) {
+                            allCategories.forEach { cat ->
+                                DropdownMenuItem(
+                                    text = { Text(cat) },
+                                    onClick = {
+                                        editCategory = cat
+                                        categoryExpanded = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            OutlinedTextField(
+            CalmFilledField(
+                label = "简介",
                 value = editDescription, onValueChange = { editDescription = it },
-                label = { Text("简介") },
-                placeholder = { Text("一句话描述此预设的用途") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
+                placeholder = "一句话描述此预设的用途"
             )
 
-            OutlinedTextField(
-                value = editSystemPrompt, onValueChange = { editSystemPrompt = it },
-                label = { Text("系统提示词 *") },
-                placeholder = { Text("完整的 system prompt，定义 AI 的角色、行为规则、输出格式...") },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
-                maxLines = 15,
-                trailingIcon = {
-                    IconButton(onClick = { showFullscreenSystemPrompt = true }, modifier = Modifier.size(24.dp)) {
-                        Text("⛶", fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+            Column {
+                CalmFilledField(
+                    label = "系统提示词 *",
+                    value = editSystemPrompt, onValueChange = { editSystemPrompt = it },
+                    placeholder = "完整的 system prompt，定义 AI 的角色、行为规则、输出格式...",
+                    singleLine = false,
+                    modifier = Modifier.heightIn(min = 120.dp),
+                    trailing = {
+                        IconButton(onClick = { showFullscreenSystemPrompt = true }, modifier = Modifier.size(24.dp)) {
+                            Text("⛶", fontSize = 16.sp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        }
                     }
-                },
-                supportingText = { Text("此内容将作为 system prompt 发送给 AI，支持 Markdown 格式") }
-            )
+                )
+                Text("此内容将作为 system prompt 发送给 AI，支持 Markdown 格式",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp))
+            }
 
             // 多开场白编辑
-            Text("开场白 (选填)", fontSize = 13.sp, fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+            CalmSectionLabel("开场白 (选填)")
             Text("对话开始时显示的消息，不会发送给 AI", fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
             Row(verticalAlignment = Alignment.CenterVertically,
@@ -579,17 +574,18 @@ fun RolePresetManagerDialog(
                 }
             }
             if (editOpenings.isNotEmpty()) {
-                OutlinedTextField(
+                CalmFilledField(
+                    label = "开场白",
                     value = editOpenings.getOrElse(editOpeningIndex) { "" },
                     onValueChange = { newValue ->
                         editOpenings = editOpenings.toMutableList().also {
                             if (editOpeningIndex < it.size) it[editOpeningIndex] = newValue
                         }
                     },
-                    placeholder = { Text("输入第 ${editOpeningIndex + 1} 条开场白") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                    maxLines = 3,
-                    trailingIcon = {
+                    placeholder = "输入第 ${editOpeningIndex + 1} 条开场白",
+                    singleLine = false,
+                    modifier = Modifier.heightIn(min = 40.dp),
+                    trailing = {
                         IconButton(onClick = { showFullscreenOpening = true }, modifier = Modifier.size(24.dp)) {
                             Text("⛶", fontSize = 16.sp,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
@@ -602,12 +598,13 @@ fun RolePresetManagerDialog(
                 FilledTonalButton(
                     onClick = { saveEdit() },
                     enabled = editName.isNotBlank() && editSystemPrompt.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) { Text("保存") }
                 OutlinedButton(onClick = {
                     showAddEdit = false
                     editingPreset = null
-                }, modifier = Modifier.weight(1f)) {
+                }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
                     Text("取消")
                 }
             }
@@ -636,10 +633,7 @@ fun RolePresetManagerDialog(
                     Icon(Icons.Default.Close, "关闭")
                 }
             }
-            Divider()
-            Spacer(Modifier.height(4.dp))
-            Text("内置预设", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            CalmSectionLabel("内置预设")
             Text("内置预设不可编辑或删除，但你可以复制后修改。",
                 fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f))
             TextButton(onClick = { showCopyBuiltIn = true }) {
@@ -656,9 +650,7 @@ fun RolePresetManagerDialog(
             Spacer(Modifier.height(8.dp))
 
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("自定义预设", fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    modifier = Modifier.weight(1f))
+                CalmSectionLabel("自定义预设", modifier = Modifier.weight(1f))
                 IconButton(onClick = { openEditDialog(null) }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.Add, "新建预设", modifier = Modifier.size(18.dp),
                         tint = MaterialTheme.colorScheme.primary)
@@ -672,35 +664,27 @@ fun RolePresetManagerDialog(
             }
 
             customPresets.forEach { preset ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                CalmCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(preset.name, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(preset.name, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false))
                                 Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                                ) {
-                                    Text(preset.category, fontSize = 10.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer)
-                                }
+                                CalmBadge(preset.category)
                             }
                             if (preset.description.isNotEmpty()) {
                                 Text(
                                     preset.description.take(60) + if (preset.description.length > 60) "…" else "",
                                     fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp)
                                 )
                             }
                         }
@@ -711,7 +695,7 @@ fun RolePresetManagerDialog(
                         }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.Bookmark, if (isDefault) "取消默认" else "设为默认",
                                 modifier = Modifier.size(18.dp),
-                                tint = if (isDefault) Color(0xFFF59E0B)
+                                tint = if (isDefault) calmToneColors(CalmTone.Warning).second
                                 else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
                         }
                         IconButton(onClick = { openEditDialog(preset) }, modifier = Modifier.size(32.dp)) {
@@ -730,6 +714,7 @@ fun RolePresetManagerDialog(
 
             FilledTonalButton(
                 onClick = { openEditDialog(null) },
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
@@ -743,6 +728,7 @@ fun RolePresetManagerDialog(
     if (showCopyBuiltIn) {
         AlertDialog(
             onDismissRequest = { showCopyBuiltIn = false },
+            shape = RoundedCornerShape(24.dp),
             title = { Text("复制内置预设") },
             text = {
                 LazyColumn(
@@ -752,9 +738,11 @@ fun RolePresetManagerDialog(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(builtInRolePresets) { builtin ->
-                        Surface(
+                        CalmCard(
+                            corner = 16.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable {
                                     val newPreset = builtin.copy(
                                         id = "custom_${System.currentTimeMillis()}",
@@ -764,9 +752,7 @@ fun RolePresetManagerDialog(
                                     persistCustomPresets()
                                     showCopyBuiltIn = false
                                     Toast.makeText(context, "已复制「${builtin.name}」", Toast.LENGTH_SHORT).show()
-                                },
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface
+                                }
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -779,14 +765,7 @@ fun RolePresetManagerDialog(
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
-                                ) {
-                                    Text("复制", fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                                }
+                                CalmBadge("复制", CalmTone.Accent)
                             }
                         }
                     }
@@ -803,6 +782,7 @@ fun RolePresetManagerDialog(
         val toDelete = customPresets.find { it.id == deleteConfirmId }
         AlertDialog(
             onDismissRequest = { deleteConfirmId = null },
+            shape = RoundedCornerShape(24.dp),
             title = { Text("删除预设") },
             text = { Text("确定要删除「${toDelete?.name ?: ""}」吗？") },
             confirmButton = {
@@ -822,6 +802,7 @@ fun RolePresetManagerDialog(
     if (importError != null) {
         AlertDialog(
             onDismissRequest = { importError = null },
+            shape = RoundedCornerShape(24.dp),
             title = { Text("导入失败") },
             text = { Text(importError!!) },
             confirmButton = {

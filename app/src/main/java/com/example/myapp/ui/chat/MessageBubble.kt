@@ -275,16 +275,16 @@ fun MessageBubble(
                         onClick = {},
                         onLongClick = { showMenu = true }
                     ),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = if (isUser) RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp) else RoundedCornerShape(14.dp),
                     color = if (isUser && appConfig.userBubbleColor.isNotEmpty())
                         try { Color(android.graphics.Color.parseColor(appConfig.userBubbleColor)) }
-                        catch (_: Exception) { MaterialTheme.colorScheme.primary }
-                    else if (isUser) MaterialTheme.colorScheme.primary
+                        catch (_: Exception) { MaterialTheme.colorScheme.primaryContainer }
+                    else if (isUser) MaterialTheme.colorScheme.primaryContainer
                     else if (appConfig.aiBubbleColor.isNotEmpty())
                         try { Color(android.graphics.Color.parseColor(appConfig.aiBubbleColor)) }
-                        catch (_: Exception) { MaterialTheme.colorScheme.surfaceVariant }
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                    tonalElevation = if (isUser) 0.dp else 1.dp
+                        catch (_: Exception) { Color.Transparent }
+                    else Color.Transparent,
+                    tonalElevation = 0.dp
                 ) {
                     val bubbleColor = if (isUser && appConfig.userBubbleColor.isNotEmpty())
                         try {
@@ -294,7 +294,7 @@ fun MessageBubble(
                                 0.114 * android.graphics.Color.blue(c)) / 255
                             if (lum > 0.5) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
                         } catch (_: Exception) { MaterialTheme.colorScheme.onPrimary }
-                    else if (isUser) MaterialTheme.colorScheme.onPrimary
+                    else if (isUser) MaterialTheme.colorScheme.onPrimaryContainer
                     else if (appConfig.aiBubbleColor.isNotEmpty())
                         try {
                             val c = android.graphics.Color.parseColor(appConfig.aiBubbleColor)
@@ -302,8 +302,8 @@ fun MessageBubble(
                                 0.587 * android.graphics.Color.green(c) +
                                 0.114 * android.graphics.Color.blue(c)) / 255
                             if (lum > 0.5) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
-                        } catch (_: Exception) { MaterialTheme.colorScheme.onSurfaceVariant }
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                        } catch (_: Exception) { MaterialTheme.colorScheme.onSurface }
+                    else MaterialTheme.colorScheme.onSurface
                     val content = message.content.ifEmpty { " " }
                     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
                     val maxWidth = if (isUser) screenWidth * 0.78f else screenWidth * 0.9f

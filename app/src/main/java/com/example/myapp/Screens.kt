@@ -108,12 +108,12 @@ import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -127,7 +127,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -1733,7 +1732,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                             Text(
                                 text = activeSession.title,
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1741,30 +1740,56 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                // 模型胶囊：绿点=已配置密钥，点击打开模型搜索（替代旧版灰色横条）
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable { showModelSearch = true }
+                                        .background(MaterialTheme.colorScheme.primaryContainer)
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .background(
+                                                if (displayProvider.hasAnyKey()) Color(0xFF16A34A) else MaterialTheme.colorScheme.error,
+                                                CircleShape
+                                            )
+                                    )
+                                    Text(
+                                        text = displayModel.ifEmpty { "选择模型" },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
                                 val nextMode = nextThinkingMode(activeSession.thinkingMode)
                                 Text(
                                     text = "思考${activeSession.thinkingMode.label}",
                                     fontSize = 11.sp,
-                                    color = Color(0xFF8B5CF6),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(CircleShape)
                                         .clickable {
                                             activeSession.thinkingMode = nextMode
                                             saveAll()
                                         }
-                                        .background(Color(0xFF8B5CF6).copy(alpha = 0.08f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
                                 val presetName = presets.byId(activeSession.presetId)?.name ?: "角色"
                                 Text(
                                     text = presetName,
                                     fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
+                                        .clip(CircleShape)
                                         .clickable { showPresetSelector = true }
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
                             }
                         }
@@ -1777,68 +1802,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     actions = {
                         // 会话设置按钮
                         IconButton(onClick = { showSessionSettings = true }) {
-                            Icon(Icons.Default.Settings, contentDescription = "会话设置")
-                        }
-                        // 主题切换按钮
-                        Box {
-                            var showThemeMenu by remember { mutableStateOf(false) }
-                            val quickThemes = listOf(
-                                "purple" to "经典紫",
-                                "ocean" to "深海蓝",
-                                "emerald" to "翡翠绿",
-                                "amber" to "琥珀橙",
-                                "twilight" to "暮光紫黑",
-                                "charcoal" to "炭黑金"
-                            )
-                            IconButton(onClick = { showThemeMenu = true }) {
-                                Icon(Icons.Default.Palette, contentDescription = "切换主题")
-                            }
-                            DropdownMenu(
-                                expanded = showThemeMenu,
-                                onDismissRequest = { showThemeMenu = false }
-                            ) {
-                                quickThemes.forEach { (id, name) ->
-                                    val preset = themePresets.find { it.id == id }
-                                    val isSelected = appConfig.themeId == id
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(16.dp)
-                                                        .background(
-                                                            color = try {
-                                                                Color(android.graphics.Color.parseColor(preset?.lightPrimary ?: "#6650A4"))
-                                                            } catch (_: Exception) { Color(0xFF6650A4) },
-                                                            shape = CircleShape
-                                                        )
-                                                )
-                                                Spacer(modifier = Modifier.width(12.dp))
-                                                Text(name)
-                                                if (isSelected) {
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Icon(
-                                                        Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp),
-                                                        tint = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            val newDark = preset?.isDark ?: false
-                                            val newConfig = appConfig.copy(
-                                                themeId = id,
-                                                isDarkMode = newDark,
-                                                useDynamicColor = false
-                                            )
-                                            onAppConfigChange(newConfig)
-                                            showThemeMenu = false
-                                        }
-                                    )
-                                }
-                            }
+                            Icon(Icons.Default.Tune, contentDescription = "会话设置")
                         }
                         // 新对话按钮
                         IconButton(onClick = {
@@ -1867,63 +1831,44 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                // 模型切换（点击弹出搜索）
-                if (displayProvider.models.isNotEmpty()) {
-                    Surface(
-                        tonalElevation = 1.dp,
-                        color = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showModelSearch = true }
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = displayModel.ifEmpty { "选择模型" },
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-                        }
-                    }
-                    Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-                    // 模型搜索弹窗
-                    if (showModelSearch) {
-                        ModelSearchDialog(
-                            providers = providers,
-                            currentProviderIndex = providerIndex,
-                            currentModelIndex = modelIndex,
-                            onSelect = { pIdx, mIdx ->
-                                providerIndex = pIdx
-                                modelIndex = mIdx
-                                // 两者都已在 vm.writeAll() 里，直调顶层 save 是重复
-                                saveAll()
-                                showModelSearch = false
-                            },
-                            onDismiss = { showModelSearch = false }
-                        )
-                    }
+                // 模型搜索弹窗（入口在标题下的模型胶囊）
+                if (showModelSearch) {
+                    ModelSearchDialog(
+                        providers = providers,
+                        currentProviderIndex = providerIndex,
+                        currentModelIndex = modelIndex,
+                        onSelect = { pIdx, mIdx ->
+                            providerIndex = pIdx
+                            modelIndex = mIdx
+                            // 两者都已在 vm.writeAll() 里，直调顶层 save 是重复
+                            saveAll()
+                            showModelSearch = false
+                        },
+                        onDismiss = { showModelSearch = false }
+                    )
                 }
 
                 // API Key 警告（多密钥：任意一条非空即视为已配置）
                 if (!displayProvider.hasAnyKey()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f),
-                        modifier = Modifier.fillMaxWidth()
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                     ) {
-                        Text(
-                            text = "⚠️ 未配置 API Key，请到 菜单 → 设置 → API 设置 → 密钥 添加",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                        ) {
+                            Icon(Icons.Default.Warning, null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onErrorContainer)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "未配置 API Key，请到 菜单 → 设置 → API 设置 → 密钥 添加",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
                     }
                 }
 
@@ -1933,13 +1878,48 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Chat, null,
-                                modifier = Modifier.size(64.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                            Spacer(Modifier.height(16.dp))
-                            Text("有什么可以帮你的？", fontSize = 20.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 32.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.AutoAwesome, null,
+                                    modifier = Modifier.size(30.dp),
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
+                            Spacer(Modifier.height(20.dp))
+                            Text("有什么可以帮你？", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface)
+                            Spacer(Modifier.height(6.dp))
+                            Text("随时提问，或试试下面的灵感", fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f))
+                            Spacer(Modifier.height(24.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                listOf("解释量子纠缠", "写一首秋天的诗", "规划周末旅行", "审查一段代码").forEach { s ->
+                                    Text(
+                                        text = "✦ $s",
+                                        fontSize = 12.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .padding(vertical = 4.dp)
+                                            .clip(CircleShape)
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), CircleShape)
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .clickable { input = s }
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 } else {

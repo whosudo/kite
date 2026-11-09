@@ -85,7 +85,7 @@ class AppControlToolsTest {
         for (id in listOf("purple", "ocean", "emerald", "amber", "twilight", "charcoal")) {
             assertTrue("应包含主题 $id: ${r.content}", r.content.contains("id=$id"))
         }
-        assertTrue("应报告当前主题: ${r.content}", r.content.contains("当前主题 id=purple"))
+        assertTrue("应报告当前主题：${r.content}", r.content.contains("当前主题 id=calm"))
     }
 
     @Test
