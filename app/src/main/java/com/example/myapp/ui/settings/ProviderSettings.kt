@@ -118,6 +118,7 @@ import com.example.myapp.KeyStrategy
 import com.example.myapp.ModelInfo
 import com.example.myapp.ModelMeta
 import com.example.myapp.TestResult
+import com.example.myapp.ThinkingStyle
 import com.example.myapp.compactContextLabel
 import com.example.myapp.effectiveKeys
 import com.example.myapp.KeyAttempt
@@ -211,6 +212,8 @@ fun SettingsDrawer(
     var editName by remember(providerIndex) { mutableStateOf(provider.name) }
     var editBaseUrl by remember(providerIndex) { mutableStateOf(provider.baseUrl) }
     var editProtocol by remember(providerIndex) { mutableStateOf(provider.protocol) }
+    // 思考参数方言：大多数情况 AUTO 就够，遇到「开关不生效」的网关再手动指定
+    var editThinkingStyle by remember(providerIndex) { mutableStateOf(provider.thinkingStyle) }
 
     // ── 模型管理：模型与元数据一律即时落库，不走「保存设置」 ──
     val modelList = provider.models
@@ -243,7 +246,7 @@ fun SettingsDrawer(
     /**
      * 保存基础信息。
      *
-     * 关键点：只 copy 这 3 个字段，[ApiProvider.models]、[ApiProvider.modelMeta]、
+     * 关键点：只 copy 这 4 个字段，[ApiProvider.models]、[ApiProvider.modelMeta]、
      * [ApiProvider.keys] / [ApiProvider.apiKey] 全部原样继承自 provider，因此**不会**
      * 冲掉刚刚导入或编辑过的模型，也不会把多密钥的镜像字段写坏。
      */
@@ -253,7 +256,8 @@ fun SettingsDrawer(
             provider.copy(
                 name = editName,
                 baseUrl = editBaseUrl,
-                protocol = editProtocol
+                protocol = editProtocol,
+                thinkingStyle = editThinkingStyle
             )
         )
     }
@@ -511,6 +515,8 @@ fun SettingsDrawer(
                     onBaseUrlChange = { editBaseUrl = it },
                     editProtocol = editProtocol,
                     onProtocolChange = { editProtocol = it },
+                    editThinkingStyle = editThinkingStyle,
+                    onThinkingStyleChange = { editThinkingStyle = it },
                     keySummary = keySummary,
                     onManageKeys = { selectedTab = 2 },
                     canDelete = providers.size > 1,
@@ -997,6 +1003,8 @@ private fun BasicConfigTab(
     onBaseUrlChange: (String) -> Unit,
     editProtocol: ApiProtocol,
     onProtocolChange: (ApiProtocol) -> Unit,
+    editThinkingStyle: ThinkingStyle,
+    onThinkingStyleChange: (ThinkingStyle) -> Unit,
     keySummary: String,
     onManageKeys: () -> Unit,
     canDelete: Boolean,
@@ -1066,6 +1074,10 @@ private fun BasicConfigTab(
                     }
 
                     ProtocolSelector(protocol = editProtocol, onProtocolChange = onProtocolChange)
+                    ThinkingStyleSelector(
+                        style = editThinkingStyle,
+                        onStyleChange = onThinkingStyleChange
+                    )
                 }
             }
 
@@ -1156,6 +1168,68 @@ private fun ProtocolSelector(protocol: ApiProtocol, onProtocolChange: (ApiProtoc
         Spacer(Modifier.height(4.dp))
         Text(
             protocol.hint, fontSize = 11.sp,
+            color = cs.onSurfaceVariant.copy(alpha = 0.8f)
+        )
+    }
+}
+
+/**
+ * 思考参数方言选择。
+ *
+ * 关闭思考时各家参数名不同（DeepSeek 用 `thinking.type`、千问用 `enable_thinking`、
+ * OpenAI 用 `reasoning_effort`），猜错时服务端通常静默忽略而不是报错，
+ * 表现就是「关了还在思考」。AUTO 能覆盖大多数，遇到不生效的网关再在这里手动指定。
+ */
+@Composable
+private fun ThinkingStyleSelector(style: ThinkingStyle, onStyleChange: (ThinkingStyle) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    val cs = MaterialTheme.colorScheme
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            "思考参数", fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            color = cs.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true },
+                modifier = Modifier.fillMaxWidth().testTag("thinking-style-selector"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, cs.outlineVariant),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.primary)
+            ) {
+                Text(
+                    style.label, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f), textAlign = TextAlign.Start
+                )
+                Icon(
+                    Icons.Default.KeyboardArrowDown, null,
+                    modifier = Modifier.size(18.dp), tint = cs.onSurfaceVariant
+                )
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                ThinkingStyle.values().forEach { option ->
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(option.label, fontSize = 13.sp)
+                                Text(
+                                    option.hint, fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                )
+                            }
+                        },
+                        onClick = {
+                            onStyleChange(option)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            style.hint, fontSize = 11.sp,
             color = cs.onSurfaceVariant.copy(alpha = 0.8f)
         )
     }

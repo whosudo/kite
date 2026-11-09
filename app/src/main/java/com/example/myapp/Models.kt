@@ -89,9 +89,22 @@ fun maskKey(key: String): String {
     }
 }
 
+/**
+ * 供应商配置。
+ *
+ * **所有构造参数都必须带默认值**：Kotlin 只在「全部参数都有默认值」时才生成无参构造，
+ * 而 Gson 的 ObjectConstructor 优先选用无参构造。一旦有任何一个参数没有默认值，
+ * Kotlin 不生成无参构造，Gson 就退化成 Unsafe 分配——**完全不执行构造函数**，
+ * 于是 JSON 里缺的字段全是 null（连 `= emptyList()` 这种默认值也不生效）。
+ * 旧版本写入的 JSON 缺 `modelMeta`/`keys`/`protocol` 等字段时，
+ * 这些 null 会一路流到 `Screens.kt` 的 `metaOf()` / `hasAnyKey()` 上炸 NPE，
+ * 表现为「升级后首次启动即崩溃、旧会话不可恢复」。
+ *
+ * 参见 `AuditVerificationTest.bug01_gsonLeavesKotlinDefaultsNullOnMissingFields`。
+ */
 data class ApiProvider(
-    val name: String,
-    val baseUrl: String,
+    val name: String = "",
+    val baseUrl: String = "",
     val apiKey: String = "",
     val models: List<String> = emptyList(),
     /** 模型 id → 元数据。键缺失即未知。 */
@@ -99,7 +112,12 @@ data class ApiProvider(
     val protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS,
     /** 多密钥。为空时回退到 [apiKey]，老数据零迁移。 */
     val keys: List<ApiKeyEntry> = emptyList(),
-    val keyStrategy: KeyStrategy = KeyStrategy.FAILOVER
+    val keyStrategy: KeyStrategy = KeyStrategy.FAILOVER,
+    /**
+     * 思考参数的方言。老数据没有这个字段，Gson 走默认值 [ThinkingStyle.AUTO]，
+     * 即按地址/模型名推断，不需要迁移。
+     */
+    val thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO
 )
 
 /**
@@ -170,10 +188,17 @@ fun ApiProvider.clampMaxTokens(model: String, requested: Int): Int {
 
 // ═══════════════════════ 聊天消息 ═══════════════════════
 
+/**
+ * 单条聊天消息。
+ *
+ * `role`/`content` 必须带默认值，理由同 [ApiProvider]：缺了它们 Kotlin 不生成无参构造，
+ * Gson 会走 Unsafe 分配，导致 JSON 缺字段时 `attachments`/`alternativeContents` 等
+ * 变成 null，在 `Screens.kt` 的 `msg.alternativeContents.size` 上炸 NPE。
+ */
 @Immutable
 data class ChatMessage(
-    val role: String,
-    val content: String,
+    val role: String = "",
+    val content: String = "",
     val reasoningContent: String = "",
     val id: String = java.util.UUID.randomUUID().toString(),
     val timestamp: Long = System.currentTimeMillis(),
@@ -206,9 +231,16 @@ fun estimateTokens(text: String): Int {
     return Math.ceil(cjk * 1.5 + other / 4.0).toInt()
 }
 
+/**
+ * 消息附件（持久化形态）。
+ *
+ * `name` 必须带默认值，理由同 [ApiProvider]：否则旧 JSON 缺 `type` 字段时
+ * Gson 走 Unsafe 分配，`type` 变 null，`MessageBubble.kt` 的 `fileTypeEmoji(att.type)`
+ * 会以 "Parameter specified as non-null is null" 崩掉（2026-11-09 模拟器实测复现）。
+ */
 @Immutable
 data class MessageAttachment(
-    val name: String,
+    val name: String = "",
     val type: String = "",
     val isImage: Boolean = false,
     val base64Data: String = "",
@@ -335,10 +367,18 @@ fun ChatSessionDto.toSession() = ChatSession(
 
 // ═══════════════════════ 角色预设模板系统 ═══════════════════════
 
+/**
+ * 角色预设模板。
+ *
+ * `id`/`name`/`category` 必须带默认值，理由同 [ApiProvider]：否则 Kotlin 不生成无参构造，
+ * Gson 对缺字段的旧 JSON 走 Unsafe 分配，`openingLines`/`suggestedTemperature` 等全变 null。
+ * `role_presets` 存的是 JSON 数组，一个 null 就能让 `effectiveOpeningLines()` 抛 NPE，
+ * 被 catch 吞掉后表现为「预设莫名全丢」。
+ */
 data class PresetTemplate(
-    val id: String,
-    val name: String,
-    val category: String,
+    val id: String = "",
+    val name: String = "",
+    val category: String = "",
     val isBuiltIn: Boolean = true,
     val description: String = "",
     val systemPrompt: String = "",

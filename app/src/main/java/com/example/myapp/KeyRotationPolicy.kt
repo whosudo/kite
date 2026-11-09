@@ -110,13 +110,22 @@ object KeyRotationPolicy {
         now: Long
     ): KeyStat {
         val invalid = failure == KeyFailure.AUTH
+        // 只有真正该退避的失败才置 COOLING。
+        // CLIENT（400/404/422，与密钥无关）与 UNKNOWN（httpCode < 400 且不成功）不惩罚、不冷却：
+        // 曾经这里一律标 COOLING，而 cooldownMs=0 又让 cooldownUntil=0，
+        // 于是密钥页那一行显示「冷却中」、汇总文案却算它可用，自相矛盾（2026-11-09 审核）。
+        val cooling = !invalid && cooldownMs > 0L
         return prev.copy(
-            status = if (invalid) KeyStatus.INVALID else KeyStatus.COOLING,
+            status = when {
+                invalid -> KeyStatus.INVALID
+                cooling -> KeyStatus.COOLING
+                else -> prev.status
+            },
             lastUsedAt = now,
             lastError = message.take(200),
             lastHttpCode = httpCode,
             failCount = prev.failCount + 1,
-            cooldownUntil = if (invalid || cooldownMs <= 0L) 0L else now + cooldownMs
+            cooldownUntil = if (cooling) now + cooldownMs else 0L
         )
     }
 
@@ -144,8 +153,14 @@ object KeyRotationPolicy {
             cooldownUntil = 0L
         ) else {
             val failure = classify(httpCode)
+            val cooling = failure != KeyFailure.AUTH && failure != KeyFailure.CLIENT
             prev.copy(
-                status = if (failure == KeyFailure.AUTH) KeyStatus.INVALID else KeyStatus.COOLING,
+                // 与 onFailure 保持同一套语义：CLIENT（400/404/422，与密钥无关）不该被标成冷却中，
+                // 否则密钥页显示「冷却中」而汇总说可用，自相矛盾。
+                status = when (failure) {
+                    KeyFailure.AUTH -> KeyStatus.INVALID
+                    else -> if (cooling) KeyStatus.COOLING else prev.status
+                },
                 lastCheckedAt = now,
                 lastHttpCode = httpCode,
                 lastError = message.take(200),

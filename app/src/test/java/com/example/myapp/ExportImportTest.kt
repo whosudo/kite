@@ -31,16 +31,23 @@ class ExportImportTest {
         assertEquals("两份名单不应有交集", 0, exportable.intersect(machineLocal.toSet()).size)
         assertEquals("key 不应重复", exportable.size, exportable.distinct().size)
 
-        val declared = listOf(
-            PrefsKeys.APP_CONFIG, PrefsKeys.PROVIDERS, PrefsKeys.SESSIONS, PrefsKeys.ACTIVE_SESSION,
-            PrefsKeys.SELECTED_PROVIDER, PrefsKeys.SELECTED_MODEL,
-            PrefsKeys.ROLE_PRESETS, PrefsKeys.DEFAULT_PRESET_ID, PrefsKeys.DEFAULT_SESSION_SETTINGS,
-            PrefsKeys.SEARCH_CONFIG, PrefsKeys.WEB_FETCH_CONFIG, PrefsKeys.MEMORY_STORE,
-            PrefsKeys.AUTO_SCROLL,
-            PrefsKeys.API_KEY_STATS, PrefsKeys.APP_LOGS, PrefsKeys.MEMORY_MIGRATED
-        )
+        // 用反射枚举 PrefsKeys 的**全部** const val，不再手抄子集。
+        // 曾经这里手抄了 16 个常量，漏掉了后来新增的 AGENT_MODE_ENABLED 与 LEGACY_MESSAGES——
+        // 于是「每个 key 都必须被名单覆盖」这条结构性不变量实际只校验那 16 个，
+        // 新增 key 忘记归类时测试照样全绿（CI 放行），正是它立项要防的事故形态。
+        val legacy = setOf(PrefsKeys.LEGACY_MESSAGES)   // 历史遗留：读取时迁移进 sessions 后删除
+        val declared = PrefsKeys::class.java.declaredFields
+            .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) }
+            .filter { it.type == String::class.java }
+            .mapNotNull { runCatching { it.get(null) as? String }.getOrNull() }
+            .toSet() - legacy
+
         val unclassified = declared - exportable.toSet() - machineLocal.toSet()
         assertTrue("这些 key 没被任何名单覆盖（新增 key 时必须归类）: $unclassified", unclassified.isEmpty())
+
+        // 反向：名单里不允许出现 PrefsKeys 中不存在的 key（防止手抄时打错字符）
+        val unknown = (exportable.toSet() + machineLocal.toSet()) - declared - legacy
+        assertTrue("名单里出现了 PrefsKeys 中不存在的 key: $unknown", unknown.isEmpty())
     }
 
     @Test

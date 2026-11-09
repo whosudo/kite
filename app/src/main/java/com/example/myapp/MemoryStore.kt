@@ -9,9 +9,16 @@ import com.google.gson.reflect.TypeToken
 // 取代旧的单串 globalMemory：以条目形式存储用户长期事实，
 // 支持模型经工具自主「增/查/改/删」，并按需渐进注入系统提示。
 
+/**
+ * 结构化长期记忆条目。
+ *
+ * `id`/`content` 必须带默认值，理由同 `Models.kt` 的 [ApiProvider]：缺默认值会让 Kotlin
+ * 不生成无参构造，Gson 对缺字段的旧 JSON 走 Unsafe 分配，`category`/时间戳全变 null，
+ * 在 `buildMemoryPrompt()` 里抛 NPE 并被 catch 吞掉 → 表现为「长期记忆莫名全丢」。
+ */
 data class MemoryItem(
-    val id: String,
-    val content: String,
+    val id: String = "",
+    val content: String = "",
     val category: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()

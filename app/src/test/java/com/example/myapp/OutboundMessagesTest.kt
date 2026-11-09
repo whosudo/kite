@@ -242,13 +242,22 @@ class OutboundMessagesTest {
     }
 
     @Test
-    fun `重新生成_保留 agent_step（与发送路径刻意不同）`() {
+    fun `重新生成_agent_step 被折叠进 assistant 以真正发给模型`() {
         val (msgs, lastAi) = regenConversation(
             listOf(msg("user", "问"), msg("agent_step", "{\"tool\":\"web_search\"}"))
         )
         val out = buildRegenerateMessages(msgs, lastAi)!!
-        // 发送路径会滤掉 agent_step；重新生成必须保留，否则模型会重复发起同样的工具调用
-        assertTrue("重新生成不该滤掉 agent_step", out.any { it.role == "agent_step" })
+        // 原实现直接保留 role=agent_step，但三层协议的出站构造都会把该角色整条丢掉，
+        // 于是「保留工具步骤」这个意图从未生效（2026-11-09 审核发现）。
+        // 现在折叠进 assistant 消息：内容仍在，且能通过协议层过滤。
+        assertFalse("agent_step 角色本身不该出现（协议层会过滤掉）", out.any { it.role == "agent_step" })
+        assertTrue(
+            "工具步骤的内容必须仍然发给模型（否则会重复发起同样的工具调用）",
+            out.any { it.content.contains("web_search") }
+        )
+        // 并且它必须挂在协议层允许的角色上
+        val carrier = out.first { it.content.contains("web_search") }
+        assertTrue("承载工具步骤的角色必须是 user/assistant", carrier.role == "assistant" || carrier.role == "user")
     }
 
     @Test

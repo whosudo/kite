@@ -54,6 +54,15 @@ object PrefsKeys {
     /** 是否自动滚动到底部。 */
     const val AUTO_SCROLL = "auto_scroll"
 
+    /**
+     * 上一次使用的 Agent 模式开关。
+     *
+     * `SessionSettings.agentModeEnabled` 是**会话级**的，新会话只会读全局默认设置，
+     * 于是用户关掉 Agent 后一新建对话又变回开启。这个 key 记住「上次的选择」，
+     * 由新建会话逻辑读取，保证跨会话、跨重启都一致。
+     */
+    const val AGENT_MODE_ENABLED = "agent_mode_enabled"
+
     // ── 本机运行时状态（刻意不导出） ──────────────────
 
     /** 密钥运行状态（可用性/冷却/延迟/最后使用），按密钥 id 索引。 */
@@ -81,7 +90,7 @@ object PrefsKeys {
         SELECTED_PROVIDER, SELECTED_MODEL,
         ROLE_PRESETS, DEFAULT_PRESET_ID, DEFAULT_SESSION_SETTINGS,
         SEARCH_CONFIG, WEB_FETCH_CONFIG, MEMORY_STORE,
-        AUTO_SCROLL
+        AUTO_SCROLL, AGENT_MODE_ENABLED
     )
 
     /**

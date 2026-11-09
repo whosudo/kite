@@ -555,13 +555,45 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     }
 
     // ── 当前会话 ──
-    val activeSession = sessions.find { it.id == activeSessionId } ?: sessions.firstOrNull()
-    ?: run {
-        val ds = loadDefaultSessionSettings(prefs)
-        ChatSession(id = generateId(), title = "新对话",
-            temperature = ds.temperature, maxTokens = ds.maxTokens,
-            sessionSettings = ds)
-    }.also { sessions.add(it) }
+    //
+    // 解析顺序必须是 find(activeSessionId) → firstOrNull()，**与 sendMessage 里完全一致**。
+    // 曾经这里在组合期用 `.also { sessions.add(it) }` 兜底新建会话，既违反 Compose
+    // 「组合期不做副作用」的约定，又没把 activeSessionId 同步成新会话的 id，
+    // 于是 UI 绑定的实例与发送路径 `sessions.find { it.id == activeSessionId }` 命中的实例分叉：
+    // 消息写进了落盘的那份，界面读的那份不更新，用户看到「回复凭空消失，重启 App 才出现」。
+    //（2026-11-09 无头模拟器实测复现，对照组见 AuditVerificationTest.newP1_…）
+    val resolvedSession = sessions.find { it.id == activeSessionId } ?: sessions.firstOrNull()
+
+    // 删光会话 / activeSessionId 失效时的兜底：**在 effect 里建会话并同步 id**，
+    // 绝不在组合期改状态。建好后 activeSessionId 立刻指向它，
+    // sendMessage 的 find 才能命中同一个实例（否则发送静默 return）。
+    LaunchedEffect(resolvedSession == null) {
+        if (resolvedSession == null) {
+            val ds = loadDefaultSessionSettings(prefs)
+            val fresh = ChatSession(
+                id = generateId(), title = "新对话",
+                temperature = ds.temperature, maxTokens = ds.maxTokens,
+                sessionSettings = ds
+            )
+            sessions.add(fresh)
+            activeSessionId = fresh.id
+            vm.saveAll()
+        }
+    }
+
+    // UI 侧统一用这个非空引用：正常情况下就是 resolvedSession；
+    // 兜底会话建好前的那一帧用一个稳定的空占位对象，避免 40 多处调用点改可空。
+    // 占位对象**不加入 sessions**，因此它的任何修改都不会被落盘，effect 跑完即被真实会话替换。
+    val activeSession = resolvedSession ?: remember {
+        ChatSession(id = "", title = "新对话")
+    }
+
+    // 非 Agent 流式路径的回调由 OkHttp 读循环在 Dispatchers.IO 上触发
+    //（streamChat 整体包在 withContext(Dispatchers.IO) 里），而回调里要写的是 Compose 状态。
+    // 统一用主线程 Handler 转一下：Agent 路径的每个事件分支都用 withContext(Main) 包了，
+    // 只有这条非 Agent 路径漏了——违反 Compose 线程模型，
+    // 可能出现 UI 不刷新或组合期并发读写 SnapshotStateList 的诡异问题。
+    val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
 
     val displayTarget = resolveSendTarget(providers, providerIndex, modelIndex)
     val displayProvider = displayTarget.provider
@@ -617,7 +649,14 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         }
 
         val sessionId = activeSessionId
-        val session = sessions.find { it.id == sessionId } ?: return
+        // 与 UI 侧的 activeSession 解析顺序保持一致：find(activeSessionId) → firstOrNull()。
+        // 曾经这里是 `?: return`，删光会话后 activeSessionId 指向一个不在列表里的 id，
+        // 用户输入并点发送后**什么都不会发生**（无气泡、无报错、输入框内容保留）。
+        val session = sessions.find { it.id == sessionId } ?: sessions.firstOrNull() ?: return
+        if (session.id != sessionId) {
+            // activeSessionId 失效：纠正成真正要写入的会话，避免下次又找不到
+            activeSessionId = session.id
+        }
 
         followupQuestionsMap = emptyMap()
 
@@ -650,7 +689,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         val currentSearchConfig = searchConfig
         val currentWebFetchConfig = webFetchConfig
 
-        streamingJob = scope.launch {
+        streamingJob = vm.launchStreaming {
             var wasCancelled = false
             try {
                 var userMessageContent = textForApi
@@ -869,6 +908,14 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                         }
                     }
                 } else {
+                // 「流式输出」开关（SessionSettings.streamOutput）真正生效：
+                // 关闭时不在每个 chunk 到达时往气泡里追加，而是攒到流结束一次性写入，
+                // 用户看到的效果就是「回答一次性出现」。
+                // 曾经这个字段完全是死的：UI 能存、能导出、能导入，发送路径却从不读它，
+                // 关掉开关后回答照样逐字流出（2026-11-09 审核，见 docs/bug-audit-2026-11-09.md）。
+                val streamToUi = ss.streamOutput
+                val pendingContent = StringBuilder()
+                val pendingReasoning = StringBuilder()
                 val streamResult = streamChatWithRotation(
                     provider = prov,
                     model = model,
@@ -879,30 +926,56 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     thinkingMode = thinkingMode,
                     maxTokens = prov.clampMaxTokens(model, maxTokens),
                     onChunk = { content, reasoning ->
-                        val s = sessions.find { it.id == sessionId } ?: return@streamChatWithRotation
-                        val last = s.messages.lastOrNull()
-                        if (last != null && shouldAppendStreamChunk(last)) {
-                            s.messages[s.messages.lastIndex] = last.appendStreamChunk(content, reasoning)
-                        }
-                        if (shouldStartThinkingTimer(thinkingStartTime, reasoning)) {
-                            thinkingStartTime = System.currentTimeMillis()
-                        }
-                        vm.saveAllDebounced()
-                    },
-                    onError = { error ->
-                        val s = sessions.find { it.id == sessionId }
-                        if (s != null) {
-                            val last = s.messages.lastOrNull()
-                            if (last != null && shouldFillFailedBubble(last)) {
-                                s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ $error")
+                        if (!streamToUi) {
+                            // 非流式：先攒着，流结束后一次性写入（见下方的 flush）
+                            pendingContent.append(content)
+                            pendingReasoning.append(reasoning)
+                            // 思考计时仍要更新，否则界面上看不到「正在思考」
+                            if (shouldStartThinkingTimer(thinkingStartTime, reasoning)) {
+                                mainHandler.post { thinkingStartTime = System.currentTimeMillis() }
+                            }
+                        } else {
+                            // 切回主线程再写 Compose 状态（本回调在 Dispatchers.IO 上触发）
+                            mainHandler.post {
+                                val s = sessions.find { it.id == sessionId } ?: return@post
+                                val last = s.messages.lastOrNull()
+                                if (last != null && shouldAppendStreamChunk(last)) {
+                                    s.messages[s.messages.lastIndex] = last.appendStreamChunk(content, reasoning)
+                                }
+                                if (shouldStartThinkingTimer(thinkingStartTime, reasoning)) {
+                                    thinkingStartTime = System.currentTimeMillis()
+                                }
+                                vm.saveAllDebounced()
                             }
                         }
-                        isStreaming = false
-                        streamingJob = null
-                        saveAll()
+                    },
+                    onError = { error ->
+                        mainHandler.post {
+                            val s = sessions.find { it.id == sessionId }
+                            if (s != null) {
+                                val last = s.messages.lastOrNull()
+                                if (last != null && shouldFillFailedBubble(last)) {
+                                    s.messages[s.messages.lastIndex] = last.copy(content = "⚠️ $error")
+                                }
+                            }
+                            isStreaming = false
+                            streamingJob = null
+                            saveAll()
+                        }
                     },
                     prefs = prefs
                 )
+                // 非流式模式：把攒下来的正文一次性写入。
+                // 必须放在这里而不是 onChunk 里，且正常结束与被取消都要走——否则内容白丢。
+                if (!streamToUi && pendingContent.isNotEmpty()) {
+                    val s = sessions.find { it.id == sessionId }
+                    val last = s?.messages?.lastOrNull()
+                    if (s != null && last != null && shouldAppendStreamChunk(last)) {
+                        s.messages[s.messages.lastIndex] = last.appendStreamChunk(
+                            pendingContent.toString(), pendingReasoning.toString()
+                        )
+                    }
+                }
                 // 写入 token 用量与停止原因到最终 AI 消息（服务端无 usage 时估算兜底）
                 if (streamResult.error.isEmpty()) {
                     val s = sessions.find { it.id == sessionId }
@@ -935,8 +1008,16 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             if (wasCancelled) {
                 val currentS = sessions.find { it.id == sessionId }
                 val last = currentS?.messages?.lastOrNull()
+                val partialAnswer = last != null && last.role == "assistant" &&
+                    last.content.isNotBlank() && !last.content.endsWith(STREAM_INTERRUPTED_MARK)
                 if (currentS != null && last != null && shouldRemoveTrailingEmptyAssistant(last)) {
+                    // 一点内容都没生成：直接抹掉占位气泡（不留下一个空气泡）
                     currentS.messages.removeAt(currentS.messages.lastIndex)
+                } else if (currentS != null && last != null && partialAnswer) {
+                    // 已经生成了一部分：明确告知“不完整”，不要让用户以为回答本来就这么短。
+                    // 曾经这里什么都不做，回答静默截断在当前位置（2026-11-09 审核发现）。
+                    val mark = if (vm.lastStopWasUser) "\n\n⏹ 已停止生成" else "\n\n⏹ 已中断"
+                    currentS.messages[currentS.messages.lastIndex] = last.copy(content = last.content + mark)
                 }
             }
 
@@ -1014,7 +1095,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
     fun regenerateLastResponse() {
         if (isStreaming) return
-        val session = activeSession ?: return
+        val session = activeSession
         val lastAi = session.messages.lastOrNull { it.role == "assistant" } ?: return
         val lastAiIndex = session.messages.indexOf(lastAi)
         if (lastAiIndex < 0) return
@@ -1025,14 +1106,14 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
         isStreaming = true
         val sessionId = session.id
 
-        streamingJob = scope.launch {
+        streamingJob = vm.launchStreaming {
             try {
                 // 与发送路径共用同一条兜底链（resolveSendTarget）。
                 // 差别仅在不弹提示：重新生成失败时静默放弃，不打断用户。
                 val target = resolveSendTarget(providers, providerIndex, modelIndex)
                 val prov = target.provider
                 val model = target.model
-                if (model.isEmpty() || !prov.hasAnyKey()) return@launch
+                if (model.isEmpty() || !prov.hasAnyKey()) return@launchStreaming
 
                 val memBlock = if (appConfig.memoryEnabled) buildMemoryPrompt(prefs) else ""
                 val systemPrompt = assembleSystemPrompt(
@@ -1042,7 +1123,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 )
 
                 val messagesToSend = buildRegenerateMessages(session.messages, lastAiIndex)
-                    ?: return@launch
+                    ?: return@launchStreaming
 
                 val ss = session.sessionSettings
                 streamChatWithRotation(
@@ -1127,7 +1208,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeSession.id) {
         snapshotFlow {
             val msgs = activeSession.messages
             if (msgs.isNotEmpty()) msgs.last().content.length else 0
@@ -1138,7 +1219,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                 val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
                 val totalItems = layoutInfo.totalItemsCount
                 if (totalItems == 0 || lastVisible >= totalItems - 3) {
-                    listState.animateScrollToItem(activeSession.messages.lastIndex)
+                    val target = activeSession.messages.lastIndex
+                    // 流式期间用瞬时滚动：animateScrollToItem 每帧都在追一个移动的目标，
+                    // 会持续排队动画，体感是「文字出来了但视图还在慢慢滑」。
+                    if (isStreaming) listState.scrollToItem(target)
+                    else listState.animateScrollToItem(target)
                 }
             }
         }
@@ -1426,6 +1511,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
             onSettingsChange = { newSettings ->
                 activeSession.sessionSettings = newSettings
                 activeSession.includeSystemTime = newSettings.includeSystemTime
+                // Agent 开关是「跨会话偏好」，同步写全局，新建会话才能沿用
+                saveAgentModeEnabled(prefs, newSettings.agentModeEnabled)
                 saveAll()
             },
             onDismiss = { showSessionSettings = false }
@@ -1561,6 +1648,10 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
     // 这比"每行查一次存储"划算得多，且实际几乎遇不到。
     val presetNames = remember(presetsRevision) {
         presets.all().associate { it.id to it.name }
+    }
+    // 预设完整对象：聊天背景/头像回退要用，不能每帧去 byId（那会反复解析 JSON）
+    val presetById = remember(presetsRevision) {
+        presets.all().associateBy { it.id }
     }
 
     LaunchedEffect(drawerState.isOpen, showPresetSelector, showPresetManager) {
@@ -1710,6 +1801,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
         Box(modifier = Modifier.fillMaxSize()) {
             val sessionBg = activeSession.sessionSettings.chatBackgroundPath
+                .ifEmpty { presetById[activeSession.presetId]?.backgroundImagePath ?: "" }
             if (sessionBg.isNotEmpty()) {
                 val bgBmp = remember(sessionBg) {
                     try { BitmapFactory.decodeFile(sessionBg) } catch (_: Exception) { null }
@@ -1782,7 +1874,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
-                                val presetName = presets.byId(activeSession.presetId)?.name ?: "角色"
+                                val presetName = presetById[activeSession.presetId]?.name ?: "角色"
                                 Text(
                                     text = presetName,
                                     fontSize = 11.sp,
@@ -1791,6 +1883,30 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         .clip(CircleShape)
                                         .clickable { showPresetSelector = true }
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                                // Agent 开关：会话级设置，但会把「上次选择」写到全局偏好，
+                                // 新会话沿用，避免一新建对话又变回开启。
+                                val agentOn = activeSession.sessionSettings.agentModeEnabled
+                                Text(
+                                    text = if (agentOn) "Agent 开" else "Agent 关",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (agentOn) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            val next = !agentOn
+                                            activeSession.sessionSettings =
+                                                activeSession.sessionSettings.copy(agentModeEnabled = next)
+                                            saveAgentModeEnabled(prefs, next)
+                                            saveAll()
+                                        }
+                                        .background(
+                                            if (agentOn) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
                             }
@@ -1825,7 +1941,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     )
                 )
             },
-            containerColor = if (activeSession.sessionSettings.chatBackgroundPath.isNotEmpty()) Color.Transparent
+            containerColor = if (sessionBg.isNotEmpty()) Color.Transparent
             else MaterialTheme.colorScheme.background
         ) { padding ->
             Column(
@@ -1965,7 +2081,9 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         thinkingMode = activeSession.thinkingMode,
                                         showAvatars = appConfig.showAvatars,
                                         userAvatarPath = activeSession.sessionSettings.userAvatarPath.ifEmpty { appConfig.userAvatarPath },
-                                        aiAvatarPath = activeSession.sessionSettings.aiAvatarPath.ifEmpty { appConfig.aiAvatarPath },
+                                        aiAvatarPath = activeSession.sessionSettings.aiAvatarPath
+                                            .ifEmpty { appConfig.aiAvatarPath }
+                                            .ifEmpty { presetById[activeSession.presetId]?.avatarPath ?: "" },
                                         followupQuestions = followupQuestionsMap[msg.id],
                                         onFollowupClick = { q -> sendFollowupQuestion(q, msg.id) },
                                         onRefreshFollowup = if (msg.role == "assistant" && msg == activeSession.messages.lastOrNull()) {
@@ -2198,7 +2316,16 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                     }
                                 }
                             }
-                            items(attachedFiles, key = { it.uri.ifEmpty { it.name } }) { file ->
+                            // key 必须稳定且唯一。曾经用 `it.uri.ifEmpty { it.name }`，
+                            // 而编辑消息重新发送时附件被重建为 uri=""（Screens.kt 的 onEdit），
+                            // 于是两个同名附件的 key 都退化成文件名 →
+                            // `IllegalArgumentException: Key "IMG_0001.JPG" was already used`，应用当场崩溃。
+                            // 2026-11-09 无头模拟器实测复现，见 AuditVerificationTest.p14_…。
+                            // 现在用 itemsIndexed 拿下标兜底，保证任何情况下都不重复。
+                            itemsIndexed(
+                                attachedFiles,
+                                key = { idx, f -> f.uri.ifEmpty { f.name + "#" + idx } }
+                            ) { _, file ->
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
@@ -2310,7 +2437,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     },
                     onAttachFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onAttachImage = { filePickerLauncher.launch(arrayOf("image/*")) },
-                    onFullscreen = { showFullscreenInput = true }
+                    onFullscreen = { showFullscreenInput = true },
+                    sendButtonStyle = appConfig.sendButtonStyle
                 )
             }
         }

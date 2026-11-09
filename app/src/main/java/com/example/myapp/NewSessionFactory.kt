@@ -37,6 +37,9 @@ fun buildNewSession(
     val defPid = presets.defaultPresetId()
     val pid = if (defPid.isNotEmpty()) defPid else (activeSession?.presetId ?: "")
     val defaultSettings = loadDefaultSessionSettings(prefs)
+    // Agent 模式是「用户偏好」而不是「会话内容」：新会话要沿用上次的选择，
+    // 否则用户关掉 Agent 后一新建对话又变回开启（历史 bug）。
+    val agentMode = loadAgentModeEnabled(prefs, defaultSettings.agentModeEnabled)
     return ChatSession(
         id = generateId(),
         title = title,
@@ -46,7 +49,7 @@ fun buildNewSession(
         followupQuestions = activeSession?.followupQuestions ?: false,
         includeSystemTime = activeSession?.includeSystemTime ?: defaultSettings.includeSystemTime,
         presetId = pid,
-        sessionSettings = defaultSettings
+        sessionSettings = defaultSettings.copy(agentModeEnabled = agentMode)
     )
 }
 
@@ -83,7 +86,7 @@ fun buildAgentNewSession(
         maxTokens = ds.maxTokens,
         includeSystemTime = ds.includeSystemTime,
         presetId = pid,
-        sessionSettings = ds
+        sessionSettings = ds.copy(agentModeEnabled = loadAgentModeEnabled(prefs, ds.agentModeEnabled))
     )
 }
 

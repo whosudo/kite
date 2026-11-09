@@ -124,6 +124,7 @@ suspend fun streamChatWithRotation(
             thinkingMode = thinkingMode,
             maxTokens = maxTokens,
             protocol = provider.protocol,
+            thinkingStyle = provider.thinkingStyle,
             onChunk = { c, rs ->
                 if (c.isNotEmpty() || rs.isNotEmpty()) streamed = true
                 onChunk(c, rs)

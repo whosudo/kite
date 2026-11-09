@@ -28,7 +28,9 @@ local.properties.winbak
 /screenshots/
 
 *.apk
+.env
 
 # 联调临时脚本（含真实密钥，绝不入库）
 tools/gen_seed_live.py
 tools/_probe_api*.sh
+tools/_smoke*

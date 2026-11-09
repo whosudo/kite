@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
@@ -77,6 +78,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.myapp.PresetTemplate
 import com.example.myapp.builtInRolePresets
+import com.example.myapp.copyImageToInternal
 import com.example.myapp.data.PresetRepository
 import com.example.myapp.importCharaCard
 import com.example.myapp.ui.components.CalmBadge
@@ -331,6 +333,8 @@ fun RolePresetManagerDialog(
     var editSystemPrompt by remember { mutableStateOf("") }
     var editOpenings by remember { mutableStateOf(mutableListOf("")) }
     var editOpeningIndex by remember { mutableStateOf(0) }
+    var editAvatarPath by remember { mutableStateOf("") }
+    var editBackgroundPath by remember { mutableStateOf("") }
     var showFullscreenSystemPrompt by remember { mutableStateOf(false) }
     var showFullscreenOpening by remember { mutableStateOf(false) }
 
@@ -366,6 +370,38 @@ fun RolePresetManagerDialog(
         }
     }
 
+    // 头像/背景选图：复制进应用私有目录，文件名带时间戳保证不同预设互不覆盖。
+    // copyImageToInternal 失败时返回空串，此时保持原值不动。
+    val avatarPickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val path = copyImageToInternal(
+                context, uri, "preset_avatar_${System.currentTimeMillis()}.png"
+            )
+            if (path.isNotEmpty()) {
+                editAvatarPath = path
+            } else {
+                Toast.makeText(context, "头像图片读取失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val backgroundPickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val path = copyImageToInternal(
+                context, uri, "preset_bg_${System.currentTimeMillis()}.png"
+            )
+            if (path.isNotEmpty()) {
+                editBackgroundPath = path
+            } else {
+                Toast.makeText(context, "背景图片读取失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun openEditDialog(preset: PresetTemplate?) {
         editingPreset = preset
         if (preset != null) {
@@ -373,6 +409,8 @@ fun RolePresetManagerDialog(
             editCategory = preset.category
             editDescription = preset.description
             editSystemPrompt = preset.systemPrompt
+            editAvatarPath = preset.avatarPath
+            editBackgroundPath = preset.backgroundImagePath
             val lines = preset.effectiveOpeningLines()
             editOpenings = lines.toMutableList().ifEmpty { mutableListOf("") }
             editOpeningIndex = 0
@@ -381,6 +419,8 @@ fun RolePresetManagerDialog(
             editCategory = "🔧 工具"
             editDescription = ""
             editSystemPrompt = ""
+            editAvatarPath = ""
+            editBackgroundPath = ""
             editOpenings = mutableListOf("")
             editOpeningIndex = 0
         }
@@ -410,7 +450,9 @@ fun RolePresetManagerDialog(
                 description = editDescription.trim(),
                 systemPrompt = editSystemPrompt.trim(),
                 openingLine = filteredOpenings.firstOrNull() ?: "",
-                openingLines = filteredOpenings
+                openingLines = filteredOpenings,
+                avatarPath = editAvatarPath,
+                backgroundImagePath = editBackgroundPath
             )
             if (presetRef != null) {
                 val existing = customPresets.find { it.id == presetRef.id }
@@ -513,6 +555,125 @@ fun RolePresetManagerDialog(
                 value = editDescription, onValueChange = { editDescription = it },
                 placeholder = "一句话描述此预设的用途"
             )
+
+            // ── 外观：头像与背景（可选） ──
+            CalmCard(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("头像与背景（可选）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    ) {
+                        // 头像预览：图片 > 分类 emoji > 名称首字
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val avatarBitmap = remember(editAvatarPath) {
+                                if (editAvatarPath.isNotEmpty())
+                                    try { BitmapFactory.decodeFile(editAvatarPath) } catch (_: Exception) { null }
+                                else null
+                            }
+                            Box(
+                                modifier = Modifier.size(56.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (avatarBitmap != null) {
+                                    Image(
+                                        bitmap = avatarBitmap.asImageBitmap(),
+                                        contentDescription = "预设头像预览",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    val emoji = editCategory.substringBefore(' ')
+                                    if (emoji != editCategory && emoji.isNotEmpty()) {
+                                        Text(emoji, fontSize = 24.sp)
+                                    } else {
+                                        Text(
+                                            editName.take(1).ifEmpty { "?" },
+                                            fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            Text("头像", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp))
+                            Row {
+                                TextButton(
+                                    onClick = { avatarPickLauncher.launch("image/*") },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) { Text("选择", fontSize = 11.sp) }
+                                if (editAvatarPath.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { editAvatarPath = "" },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("清除", fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                        // 背景预览：图片 > 占位图标
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val backgroundBitmap = remember(editBackgroundPath) {
+                                if (editBackgroundPath.isNotEmpty())
+                                    try { BitmapFactory.decodeFile(editBackgroundPath) } catch (_: Exception) { null }
+                                else null
+                            }
+                            Box(
+                                modifier = Modifier.width(96.dp).height(56.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (backgroundBitmap != null) {
+                                    Image(
+                                        bitmap = backgroundBitmap.asImageBitmap(),
+                                        contentDescription = "聊天背景预览",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(Icons.Default.Image, null, modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+                                        Text("无", fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+                                    }
+                                }
+                            }
+                            Text("背景", fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp))
+                            Row {
+                                TextButton(
+                                    onClick = { backgroundPickLauncher.launch("image/*") },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) { Text("选择", fontSize = 11.sp) }
+                                if (editBackgroundPath.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { editBackgroundPath = "" },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("清除", fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "头像会作为该预设对话里 AI 的默认头像；背景会作为该预设会话的默认聊天背景。",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
 
             Column {
                 CalmFilledField(

@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older that API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+   Android 11 及以下的自动备份规则（fullBackupContent）。
+
+   ⚠ 安全相关：`ai_chat_data` 里存着**明文 API Key**（providers → apiKey / keys[].key）
+   与全部聊天记录。默认配置（空规则）等于「备份全部应用数据」，
+   于是这些内容会进 Google 云备份，也能被 `adb backup` 导出。
+   2026-11-09 审核发现，见 docs/bug-audit-2026-11-09.md。
+
+   这里显式排除该 prefs 文件：用户换机时聊天记录会丢，
+   但「密钥跟着备份走」是更不可接受的——而且 App 自带「全量导入导出」，
+   需要迁移的用户可以走那条路（导出文件由用户自己保管）。
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="sharedpref" path="ai_chat_data.xml" />
 </full-backup-content>

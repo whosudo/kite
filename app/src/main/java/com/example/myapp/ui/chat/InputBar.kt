@@ -13,11 +13,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -34,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.myapp.ui.components.SendButtonIcon
 
 // ═══════════════════ 输入栏（Calm Paper） ═══════════════════
 //
@@ -51,7 +49,8 @@ fun InputBar(
     onToggleSearch: () -> Unit,
     onAttachFile: () -> Unit,
     onAttachImage: (() -> Unit)? = null,
-    onFullscreen: (() -> Unit)? = null
+    onFullscreen: (() -> Unit)? = null,
+    sendButtonStyle: String = "arrow_up"
 ) {
     val cs = MaterialTheme.colorScheme
     Surface(color = Color.Transparent) {
@@ -126,11 +125,11 @@ fun InputBar(
                             )
                         ) {
                             androidx.compose.animation.Crossfade(targetState = isStreaming, label = "sendIcon") { streaming ->
-                                if (streaming) {
-                                    Icon(Icons.Default.Close, "停止", modifier = Modifier.size(18.dp))
-                                } else {
-                                    Icon(Icons.Default.KeyboardArrowUp, "发送", modifier = Modifier.size(22.dp))
-                                }
+                                SendButtonIcon(
+                                    style = sendButtonStyle,
+                                    isStreaming = streaming,
+                                    tint = if (streaming) cs.onErrorContainer else cs.onPrimary
+                                )
                             }
                         }
                     }

@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
+   Android 12+ 的备份/迁移规则（dataExtractionRules）。
+
+   ⚠ 安全相关：与 backup_rules.xml 同一原因——`ai_chat_data` 含明文 API Key
+   与全部聊天记录，不能进云备份、也不该随设备迁移自动带过去。
+
+   cloud-backup 与 device-transfer 两处都排除：
+   · cloud-backup  → Google 云备份 / 系统备份
+   · device-transfer → 换机时的直连迁移
+   2026-11-09 审核发现，见 docs/bug-audit-2026-11-09.md。
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="sharedpref" path="ai_chat_data.xml" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="sharedpref" path="ai_chat_data.xml" />
     </device-transfer>
-    -->
 </data-extraction-rules>

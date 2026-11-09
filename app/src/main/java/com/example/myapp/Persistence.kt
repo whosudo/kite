@@ -56,6 +56,13 @@ fun saveProviders(prefs: SharedPreferences, providers: List<ApiProvider>) =
 
 fun loadSelectedProviderIndex(prefs: SharedPreferences) = prefs.getInt(PrefsKeys.SELECTED_PROVIDER, 0)
 fun saveSelectedProviderIndex(prefs: SharedPreferences, index: Int) = prefs.edit().putInt(PrefsKeys.SELECTED_PROVIDER, index).apply()
+
+/** 上一次使用的 Agent 模式开关（跨会话、跨重启）。 */
+fun loadAgentModeEnabled(prefs: SharedPreferences, fallback: Boolean): Boolean =
+    prefs.getBoolean(PrefsKeys.AGENT_MODE_ENABLED, fallback)
+
+fun saveAgentModeEnabled(prefs: SharedPreferences, enabled: Boolean) =
+    prefs.edit().putBoolean(PrefsKeys.AGENT_MODE_ENABLED, enabled).apply()
 fun loadSelectedModelIndex(prefs: SharedPreferences) = prefs.getInt(PrefsKeys.SELECTED_MODEL, 0)
 fun saveSelectedModelIndex(prefs: SharedPreferences, index: Int) = prefs.edit().putInt(PrefsKeys.SELECTED_MODEL, index).apply()
 

@@ -1,5 +1,13 @@
 package com.example.myapp
 
+/**
+ * 流式回答被中断时追加在正文末尾的标记（幂等：已带标记就不重复追加）。
+ *
+ * 用于让用户能分辨「回答本来就这么短」与「生成被中断了」。
+ * 放在顶层而非 Screens.kt 内部，便于单测引用。
+ */
+const val STREAM_INTERRUPTED_MARK = "⏹ 已中断"
+
 // ═══════════════════ sendMessage 的判定 ═══════════════════
 //
 // `Screens.kt` 的 `sendMessage`（435 行）里有十来处"决定接下来怎么做"的小判定。

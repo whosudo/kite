@@ -50,8 +50,10 @@ class AgentEngine(
     ): RawStreamResult = withContext(Dispatchers.IO) {
         val apiMessages = ArrayList<Map<String, Any>>()
         if (systemPrompt.isNotBlank()) apiMessages.add(mapOf("role" to "system", "content" to systemPrompt))
+        // 带 tools 的请求必须把历史轮次的思考内容原样回传（DeepSeek 官方 Thinking Mode 要求，否则 400）。
+        val includeReasoning = thinkingMode != ThinkingMode.OFF
         for (m in history) {
-            if (m.role == "user" || m.role == "assistant") apiMessages.add(buildMessage(m))
+            if (m.role == "user" || m.role == "assistant") apiMessages.add(buildMessage(m, includeReasoning))
         }
 
         var round = 0
@@ -69,6 +71,7 @@ class AgentEngine(
                     apiMessages = apiMessages, tools = toolDefs,
                     temperature = temperature, topP = topP, maxTokens = maxTokens,
                     thinkingMode = thinkingMode,
+                    thinkingStyle = provider.thinkingStyle,
                     onDelta = { c, rs ->
                         if (c.isNotEmpty() || rs.isNotEmpty()) {
                             streamed = true
@@ -108,6 +111,10 @@ class AgentEngine(
             // 部分服务商（百炼 Qwen 等）对「空字符串 content + tool_calls」会报错，需省略或置 null。
             val assistantMsg = LinkedHashMap<String, Any>()
             assistantMsg["role"] = "assistant"
+            // 本轮的思考内容也要随 tool_calls 一起回传，否则下一轮带 tools 的请求会 400。
+            if (thinkingMode != ThinkingMode.OFF && result.reasoning.isNotEmpty()) {
+                assistantMsg["reasoning_content"] = result.reasoning
+            }
             if (result.content.isNotBlank()) assistantMsg["content"] = result.content
             assistantMsg["tool_calls"] = result.toolCalls.map { tc ->
                 mapOf(
@@ -167,16 +174,32 @@ class AgentEngine(
 
     // ── helpers ──────────────────────────────────────
 
-    private fun buildMessage(m: ChatMessage): Map<String, Any> {
+    /**
+     * 把历史消息转成 API 消息。
+     *
+     * [includeReasoning] 为 true（思考模式开启）时，assistant 历史消息会额外带上 `reasoning_content`：
+     * DeepSeek 官方要求带 tools 的请求把之前所有轮次的思考内容原样回传，否则 400；
+     * 不带 tools 时该字段会被忽略。content 的形状（字符串 / 图文 parts）保持不变。
+     */
+    private fun buildMessage(m: ChatMessage, includeReasoning: Boolean): Map<String, Any> {
         val imgs = m.attachments.filter { it.isImage && it.base64Data.isNotEmpty() }
-        if (imgs.isEmpty()) return mapOf("role" to m.role, "content" to m.content)
-        val parts = ArrayList<Map<String, Any>>()
-        if (m.content.isNotEmpty()) parts.add(mapOf("type" to "text", "text" to m.content))
-        for (img in imgs) {
-            val mime = img.mimeType.ifEmpty { "image/jpeg" }
-            parts.add(mapOf("type" to "image_url", "image_url" to mapOf("url" to "data:$mime;base64,${img.base64Data}")))
+        val msg = LinkedHashMap<String, Any>()
+        msg["role"] = m.role
+        if (imgs.isEmpty()) {
+            msg["content"] = m.content
+        } else {
+            val parts = ArrayList<Map<String, Any>>()
+            if (m.content.isNotEmpty()) parts.add(mapOf("type" to "text", "text" to m.content))
+            for (img in imgs) {
+                val mime = img.mimeType.ifEmpty { "image/jpeg" }
+                parts.add(mapOf("type" to "image_url", "image_url" to mapOf("url" to "data:$mime;base64,${img.base64Data}")))
+            }
+            msg["content"] = parts
         }
-        return mapOf("role" to m.role, "content" to parts)
+        if (includeReasoning && m.role == "assistant" && m.reasoningContent.isNotEmpty()) {
+            msg["reasoning_content"] = m.reasoningContent
+        }
+        return msg
     }
 
     private fun parseArgs(raw: String?): JsonObject =
@@ -186,7 +209,21 @@ class AgentEngine(
         mapOf("role" to "tool", "tool_call_id" to callId, "content" to content)
 }
 
-/** 把参数 JSON 压缩为便于展示的 key=value 串。 */
+/**
+ * 敏感参数名：值一律打码，不进入展示串。
+ *
+ * 这些值会经 `Screens.kt` 写进 `agent_step` 消息并落进 `sessions`，
+ * 而 `sessions` 在导出白名单里 → 全量备份文件中明文出现，用户分享备份即外泄。
+ * key 必然来自用户自己刚发的消息，所以增量危害有限，但这份复制毫无必要且不可撤销。
+ */
+private val SENSITIVE_ARG_KEYS = setOf(
+    "api_key", "apikey", "key", "token", "password", "secret", "authorization", "auth"
+)
+
+/** 打码阈值：短于它的敏感值只露首尾，长于它的连首尾都不给。 */
+private const val SECRET_MASK_MIN = 8
+
+/** 把参数 JSON 压缩为便于展示的 key=value 串；敏感字段打码。 */
 internal fun prettyArgs(args: JsonObject): String {
     if (args.size() == 0) return ""
     return args.entrySet().joinToString(", ") { (k, v) ->
@@ -195,7 +232,17 @@ internal fun prettyArgs(args: JsonObject): String {
             v.isJsonPrimitive -> v.asString
             else -> v.toString()
         }
-        val short = if (s.length > 60) s.take(60) + "…" else s
+        val short = when {
+            // 敏感字段：连长度都不暴露，只说明已打码
+            k.lowercase() in SENSITIVE_ARG_KEYS -> "***"
+            s.length > 60 -> s.take(60) + "…"
+            else -> s
+        }
         "$k=$short"
     }
 }
+
+/** 掩码展示（保留给需要看到"确实有值"的场景；当前 prettyArgs 直接用 "***"）。 */
+internal fun maskSecret(value: String): String =
+    if (value.length <= SECRET_MASK_MIN) "***"
+    else value.take(2) + "***" + value.takeLast(2)

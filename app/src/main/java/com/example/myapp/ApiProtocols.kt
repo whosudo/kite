@@ -89,7 +89,120 @@ private fun JsonObject.obj(key: String): JsonObject? =
 private fun JsonObject.arr(key: String): JsonArray? =
     get(key)?.takeIf { it.isJsonArray }?.asJsonArray
 
-// ─── 请求体 ────────────────────────────────────────
+// ─── 请求体（含思考参数落盘与 400 回退）─────────────
+//
+// 关闭思考必须**显式下发**：旧实现只在开启时加 enable_thinking，关闭时什么都不发，
+// 服务端于是用它自己的默认值（DeepSeek V4 / Qwen3.5 / GLM-4.6+ 默认都是开启），
+// 用户看到的就是「思考模式关了，模型其实还在想，只是不显示」。
+// 字段形状统一由 ThinkingParams.kt 的 thinkingRequest() 给出，这里只负责落盘与回退。
+
+/** 400 回退阶梯的第 2、3 级；第 1 级是 (minimal=false, tune=true)。 */
+private val TUNING_FALLBACK_RUNGS = listOf(false to false, true to false)
+
+/**
+ * 去掉深度调节、只保留开关，用于 400 回退的第 2 级。
+ *
+ * - `thinking_budget`：纯预算调节项，直接丢；
+ * - `reasoning_effort`：`low` / `medium` / `high` 是调节，但 **`none` 就是「关闭」开关本身**，
+ *   必须保留（否则正好复发「关了还在想」这个 bug）；
+ * - `thinking` 对象：`budget_tokens` 是调节项。剥掉后若仍是合法开关就留下；
+ *   但 Anthropic 要求 `type:"enabled"` **必须**带 `budget_tokens`，剥掉反而变成非法请求，
+ *   这种情况宁可整体不发（退回服务端默认）。`type:"disabled"` 则完整保留——关思考的信号不能丢；
+ * - `reasoning`（Responses）：`effort` 本身就是开关（`none` 即关闭），没有可单独剥离的调节项。
+ */
+private fun ThinkingRequest.withoutTuning(): ThinkingRequest {
+    val kept = LinkedHashMap<String, Any>()
+    var droppedBudget = false
+    for ((key, value) in fields) {
+        when {
+            key == "thinking_budget" -> Unit
+            key == "reasoning_effort" && value != "none" -> Unit
+            key == "thinking" && value is JsonObject -> {
+                // 只需要去掉一个键，浅拷贝就够（deepCopy 的泛型返回值在 Kotlin 里要显式推断）
+                val hadBudget = value.has("budget_tokens")
+                val obj = JsonObject()
+                for ((k, v) in value.entrySet()) if (k != "budget_tokens") obj.add(k, v)
+                if (hadBudget && value.str("type") == "enabled") {
+                    droppedBudget = true
+                } else {
+                    kept[key] = obj
+                }
+            }
+            else -> kept[key] = value
+        }
+    }
+    // 思考整体不发时，建议下限也一并作废（否则会把 max_tokens 无谓地撑大）
+    return copy(fields = kept, minMaxTokens = if (droppedBudget) 0 else minMaxTokens)
+}
+
+/**
+ * 本次请求实际要下发的思考字段。
+ *
+ * - `minimal=true`：一个字段都不发（严格服务端只认标准字段，对应回退阶梯第 3 级）；
+ * - `tune=false`：保留开关、丢掉深度调节（第 2 级）。
+ */
+private fun resolveThinking(
+    protocol: ApiProtocol,
+    style: ThinkingStyle,
+    baseUrl: String,
+    model: String,
+    mode: ThinkingMode,
+    minimal: Boolean,
+    tune: Boolean
+): ThinkingRequest {
+    if (minimal) return ThinkingRequest()
+    val req = thinkingRequest(protocol, style, baseUrl, model, mode)
+    return if (tune) req else req.withoutTuning()
+}
+
+/**
+ * Anthropic 的 `max_tokens`：必填，且**必须大于** `thinking.budget_tokens`。
+ * 预算吃满 max_tokens 会拿到空回复，所以开启思考时取两者较大值。
+ */
+private fun anthropicMaxTokens(maxTokens: Int, thinking: ThinkingRequest): Int = when {
+    maxTokens > 0 -> maxOf(maxTokens, thinking.minMaxTokens)
+    thinking.minMaxTokens > 0 -> thinking.minMaxTokens
+    else -> 4096
+}
+
+/**
+ * 400 回退阶梯（与 ApiService.kt 的 streamChat / agentStream 同构）：
+ * `(minimal=false, tune=true)` → 400 → `(false, false)` → 400 → `(true, false)`。
+ *
+ * 逐级收敛而不是一次到底：先只丢「调节类」思考字段（保留开关，语义不变），
+ * 再退到只发标准字段。非 400 的失败立即返回，由调用方带着状态码交给密钥轮换。
+ *
+ * 返回的响应由调用方负责关闭。
+ */
+private fun executeWithThinkingFallback(
+    tag: String,
+    url: String,
+    model: String,
+    prefs: android.content.SharedPreferences?,
+    build: (minimal: Boolean, tune: Boolean) -> JsonObject,
+    execute: (JsonObject) -> okhttp3.Response
+): okhttp3.Response {
+    var resp = execute(build(false, true))
+    for (rung in TUNING_FALLBACK_RUNGS) {
+        if (resp.isSuccessful || resp.code != 400) return resp
+        val err = runCatching { resp.body?.string() }.getOrNull() ?: ""
+        runCatching { resp.close() }
+        prefs?.let {
+            LogStore.add(
+                LogEntry(
+                    level = "WARN",
+                    tag = tag,
+                    request = "POST $url ($model)",
+                    response = "HTTP 400: ${err.take(200)}",
+                    error = "回退重试：minimal=${rung.first}, tune=${rung.second}"
+                ),
+                it
+            )
+        }
+        resp = execute(build(rung.first, rung.second))
+    }
+    return resp
+}
 
 private fun buildAnthropicBody(
     model: String,
@@ -168,6 +281,12 @@ private fun buildResponsesBody(
     if (topP < 1.0f) addProperty("top_p", topP)
 }
 
+/**
+ * 协议无关的请求体构造（纯消息形态）。
+ *
+ * [minimal] / [tune] 只服务于 400 回退阶梯，见 [executeWithThinkingFallback]：
+ * minimal 时不发任何思考字段，tune=false 时只保留开关、不发深度调节。
+ */
 private fun buildBody(
     protocol: ApiProtocol,
     model: String,
@@ -176,10 +295,25 @@ private fun buildBody(
     stream: Boolean,
     temperature: Float,
     topP: Float,
-    maxTokens: Int
-): JsonObject = when (protocol) {
-    ApiProtocol.ANTHROPIC_MESSAGES -> buildAnthropicBody(model, msgs, systemPrompt, stream, temperature, topP, maxTokens)
-    else -> buildResponsesBody(model, msgs, systemPrompt, stream, temperature, topP, maxTokens)
+    maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO,
+    baseUrl: String = "",
+    minimal: Boolean = false,
+    tune: Boolean = true
+): JsonObject {
+    val thinking = resolveThinking(protocol, thinkingStyle, baseUrl, model, thinkingMode, minimal, tune)
+    val body = when (protocol) {
+        ApiProtocol.ANTHROPIC_MESSAGES -> buildAnthropicBody(
+            model, msgs, systemPrompt, stream, temperature, topP,
+            // Anthropic 要求 max_tokens > budget_tokens
+            anthropicMaxTokens(maxTokens, thinking)
+        )
+        else -> buildResponsesBody(model, msgs, systemPrompt, stream, temperature, topP, maxTokens)
+    }
+    // 思考字段最后落盘：Anthropic 写 thinking / Responses 写 reasoning，形状由 thinkingRequest 决定
+    body.applyThinking(thinking)
+    return body
 }
 
 // ─── 非流式整体解析 ────────────────────────────────
@@ -433,18 +567,25 @@ internal suspend fun protocolChatOnce(
     temperature: Float,
     topP: Float,
     maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO,
     prefs: android.content.SharedPreferences? = null
 ): RawStreamResult = withContext(Dispatchers.IO) {
     val url = protocolRequestUrl(baseUrl, protocol)
-    val body = buildBody(protocol, model, toPlainMessages(messages), systemPrompt, false, temperature, topP, maxTokens)
+    val plain = toPlainMessages(messages)
+    fun build(minimal: Boolean, tune: Boolean): JsonObject = buildBody(
+        protocol, model, plain, systemPrompt, false, temperature, topP, maxTokens,
+        thinkingMode, thinkingStyle, baseUrl, minimal, tune
+    )
+    fun execute(body: JsonObject): okhttp3.Response = Request.Builder()
+        .url(url)
+        .withProtocolAuth(protocol, apiKey)
+        .header("Content-Type", "application/json")
+        .post(body.toString().toRequestBody(PROTO_JSON))
+        .build()
+        .let { protoClient.newCall(it).execute() }
     try {
-        val request = Request.Builder()
-            .url(url)
-            .withProtocolAuth(protocol, apiKey)
-            .header("Content-Type", "application/json")
-            .post(body.toString().toRequestBody(PROTO_JSON))
-            .build()
-        protoClient.newCall(request).execute().use { resp ->
+        executeWithThinkingFallback("protocolOnce", url, model, prefs, { m, t -> build(m, t) }, { execute(it) }).use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolOnce", request = "POST $url", response = "HTTP ${resp.code}", error = text.take(300)), it) }
@@ -477,22 +618,29 @@ internal suspend fun protocolChatStream(
     temperature: Float,
     topP: Float,
     maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO,
     onDelta: suspend (content: String, reasoning: String) -> Unit,
     prefs: android.content.SharedPreferences? = null
 ): RawStreamResult = withContext(Dispatchers.IO) {
     val url = protocolRequestUrl(baseUrl, protocol)
-    val body = buildBody(protocol, model, toPlainMessages(messages), systemPrompt, true, temperature, topP, maxTokens)
+    val plain = toPlainMessages(messages)
+    fun build(minimal: Boolean, tune: Boolean): JsonObject = buildBody(
+        protocol, model, plain, systemPrompt, true, temperature, topP, maxTokens,
+        thinkingMode, thinkingStyle, baseUrl, minimal, tune
+    )
+    fun execute(body: JsonObject): okhttp3.Response = Request.Builder()
+        .url(url)
+        .withProtocolAuth(protocol, apiKey)
+        .header("Content-Type", "application/json")
+        .header("Accept", "text/event-stream")
+        .post(body.toString().toRequestBody(PROTO_JSON))
+        .build()
+        .let { protoClient.newCall(it).execute() }
     val st = StreamState()
     var response: okhttp3.Response? = null
     try {
-        val request = Request.Builder()
-            .url(url)
-            .withProtocolAuth(protocol, apiKey)
-            .header("Content-Type", "application/json")
-            .header("Accept", "text/event-stream")
-            .post(body.toString().toRequestBody(PROTO_JSON))
-            .build()
-        response = protoClient.newCall(request).execute()
+        response = executeWithThinkingFallback("protocolStream", url, model, prefs, { m, t -> build(m, t) }, { execute(it) })
         if (!response.isSuccessful) {
             val err = response.body?.string() ?: ""
             prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolStream", request = "POST $url ($model)", response = "HTTP ${response.code}", error = err.take(300)), it) }
@@ -764,9 +912,15 @@ private fun buildBodyFromApi(
     stream: Boolean,
     temperature: Float,
     topP: Float,
-    maxTokens: Int
+    maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO,
+    baseUrl: String = "",
+    minimal: Boolean = false,
+    tune: Boolean = true
 ): JsonObject {
     val body = JsonObject()
+    val thinking = resolveThinking(protocol, thinkingStyle, baseUrl, model, thinkingMode, minimal, tune)
     body.addProperty("model", model)
     body.addProperty("stream", stream)
     if (temperature >= 0f) {
@@ -776,8 +930,8 @@ private fun buildBodyFromApi(
     if (topP < 1.0f) body.addProperty("top_p", topP)
     if (protocol == ApiProtocol.ANTHROPIC_MESSAGES) {
         val pair = toAnthropicMessages(apiMessages)
-        // Anthropic 的 max_tokens 必填
-        body.addProperty("max_tokens", if (maxTokens > 0) maxTokens else 4096)
+        // Anthropic 的 max_tokens 必填，且必须大于 thinking.budget_tokens
+        body.addProperty("max_tokens", anthropicMaxTokens(maxTokens, thinking))
         if (pair.first.isNotBlank()) body.addProperty("system", pair.first)
         body.add("messages", pair.second)
         val toolsJson = anthropicToolsJson(tools)
@@ -790,6 +944,8 @@ private fun buildBodyFromApi(
         val toolsJson = responsesToolsJson(tools)
         if (toolsJson != null) body.add("tools", toolsJson)
     }
+    // 思考字段最后落盘：Anthropic 写 thinking / Responses 写 reasoning，形状由 thinkingRequest 决定
+    body.applyThinking(thinking)
     return body
 }
 
@@ -819,12 +975,19 @@ internal suspend fun protocolChatOnceWithTools(
     temperature: Float,
     topP: Float,
     maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO,
     prefs: android.content.SharedPreferences? = null
 ): RawStreamResult = withContext(Dispatchers.IO) {
     val url = protocolRequestUrl(baseUrl, protocol)
-    val body = buildBodyFromApi(protocol, model, apiMessages, tools, false, temperature, topP, maxTokens)
+    fun build(minimal: Boolean, tune: Boolean): JsonObject = buildBodyFromApi(
+        protocol, model, apiMessages, tools, false, temperature, topP, maxTokens,
+        thinkingMode, thinkingStyle, baseUrl, minimal, tune
+    )
+    fun execute(body: JsonObject): okhttp3.Response =
+        protoClient.newCall(protocolRequest(protocol, url, apiKey, body, false)).execute()
     try {
-        protoClient.newCall(protocolRequest(protocol, url, apiKey, body, false)).execute().use { resp ->
+        executeWithThinkingFallback("protocolTools", url, model, prefs, { m, t -> build(m, t) }, { execute(it) }).use { resp ->
             val text = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 prefs?.let { LogStore.add(LogEntry(level = "ERROR", tag = "protocolTools", request = "POST $url ($model)", response = "HTTP ${resp.code}", error = text.take(300)), it) }
@@ -858,11 +1021,18 @@ internal suspend fun protocolChatStreamWithTools(
     temperature: Float,
     topP: Float,
     maxTokens: Int,
+    thinkingMode: ThinkingMode = ThinkingMode.OFF,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO,
     onDelta: suspend (content: String, reasoning: String) -> Unit,
     prefs: android.content.SharedPreferences? = null
 ): RawStreamResult = withContext(Dispatchers.IO) {
     val url = protocolRequestUrl(baseUrl, protocol)
-    val body = buildBodyFromApi(protocol, model, apiMessages, tools, true, temperature, topP, maxTokens)
+    fun build(minimal: Boolean, tune: Boolean): JsonObject = buildBodyFromApi(
+        protocol, model, apiMessages, tools, true, temperature, topP, maxTokens,
+        thinkingMode, thinkingStyle, baseUrl, minimal, tune
+    )
+    fun execute(body: JsonObject): okhttp3.Response =
+        protoClient.newCall(protocolRequest(protocol, url, apiKey, body, true)).execute()
     val st = StreamState()
     var response: okhttp3.Response? = null
     var failure = ""
@@ -871,7 +1041,7 @@ internal suspend fun protocolChatStreamWithTools(
     var failCode = 0
     var failRetryAfter: Int? = null
     try {
-        response = protoClient.newCall(protocolRequest(protocol, url, apiKey, body, true)).execute()
+        response = executeWithThinkingFallback("protocolTools", url, model, prefs, { m, t -> build(m, t) }, { execute(it) })
         if (!response.isSuccessful) {
             val err = response.body?.string() ?: ""
             failure = "HTTP ${response.code}: ${err.take(200)}"
@@ -909,7 +1079,10 @@ internal suspend fun protocolChatStreamWithTools(
     val empty = streamed.content.isBlank() && streamed.toolCalls.isEmpty()
     if (failure.isBlank() && empty) {
         prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "protocolTools", request = "流式无内容，回退非流式 ($model)"), it) }
-        val full = protocolChatOnceWithTools(protocol, baseUrl, apiKey, model, apiMessages, tools, temperature, topP, maxTokens, prefs)
+        val full = protocolChatOnceWithTools(
+            protocol, baseUrl, apiKey, model, apiMessages, tools, temperature, topP, maxTokens,
+            thinkingMode, thinkingStyle, prefs
+        )
         // 回退结果优先：它带着 HTTP 状态码与 Retry-After，而 streamed 的 httpCode 恒为 0，
         // 会让上层把 401/429 误判成"没拿到响应"（TRANSIENT），密钥轮换就此失效。
         return@withContext full

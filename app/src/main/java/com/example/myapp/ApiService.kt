@@ -50,7 +50,75 @@ internal fun chatCompletionsUrl(baseUrl: String): String = "${apiRoot(baseUrl)}/
 /** 模型列表端点。 */
 internal fun modelsUrl(baseUrl: String): String = "${apiRoot(baseUrl)}/models"
 
+// ─── 思考参数的分档写入 ──────────────────────────────────────
+//
+// 服务商对思考参数的支持程度大致分三档：完整（开关 + 预算/强度）、只认开关、一概不认。
+// 400 回退因此走三段阶梯：完整 → 只留开关 → 最简参数。
+//
+// 这里负责「只留开关」那一档：`thinking_budget` / `reasoning_effort` 与
+// `thinking.budget_tokens` 属于「调节」字段（很多服务商只认开关、见到它们就 400），
+// 而 `enable_thinking` / `thinking.type` 是开关，必须留下——否则又会退回
+// 「不发关闭信号、服务端用默认开启」的老问题（见 ThinkingParams.kt）。
+
+/** 去掉思考的调节字段，只保留开关字段。 */
+private fun ThinkingRequest.withoutTuning(): ThinkingRequest {
+    val kept = LinkedHashMap<String, Any>()
+    for ((key, value) in fields) {
+        when {
+            key == "thinking_budget" -> Unit
+            // reasoning_effort 的 "none" 就是「关闭」开关本身，不能剥掉
+            key == "reasoning_effort" && value != "none" -> Unit
+            key == "thinking" && value is JsonObject -> {
+                val obj = JsonObject()
+                for ((k, v) in value.entrySet()) if (k != "budget_tokens") obj.add(k, v)
+                kept[key] = obj
+            }
+            else -> kept[key] = value
+        }
+    }
+    return ThinkingRequest(fields = kept, minMaxTokens = minMaxTokens)
+}
+
+/** 400 回退时记一条 WARN。抽出来只为避免两处重复的长行。 */
+private fun logThinkingFallback(
+    prefs: android.content.SharedPreferences?,
+    tag: String,
+    request: String,
+    errorBody: String?,
+    reason: String
+) {
+    prefs ?: return
+    LogStore.add(
+        LogEntry(
+            level = "WARN",
+            tag = tag,
+            request = request,
+            response = "HTTP 400: ${errorBody ?: ""}",
+            error = reason
+        ),
+        prefs
+    )
+}
+
 // ─── 流式聊天（支持系统消息、温度、思考模式）────────
+
+/**
+ * 记录「空流回退也失败」的错误日志。
+ *
+ * 抽成小函数只是为了不让 `streamChatCompletion` 里那两处 LogStore 调用超出行宽限制。
+ */
+private fun logFallbackError(
+    message: String,
+    prefs: android.content.SharedPreferences?,
+    reqSummary: String
+) {
+    prefs?.let {
+        LogStore.add(
+            LogEntry(level = "ERROR", tag = "agentStream", request = reqSummary, response = "", error = message),
+            it
+        )
+    }
+}
 
 suspend fun streamChat(
     baseUrl: String,
@@ -67,7 +135,8 @@ suspend fun streamChat(
     onToolCalls: ((List<ToolCall>) -> Unit)? = null,
     onError: (String) -> Unit,
     prefs: android.content.SharedPreferences? = null,
-    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO
 ): AgentStreamResult = withContext(Dispatchers.IO) {
     // 非 Chat Completions 协议走 ApiProtocols.kt 的独立实现；下面这条路一行未改，保证老行为不回归
     if (protocol != ApiProtocol.CHAT_COMPLETIONS) {
@@ -75,6 +144,7 @@ suspend fun streamChat(
             protocol = protocol, baseUrl = baseUrl, apiKey = apiKey, model = model,
             messages = messages, systemPrompt = systemPrompt, temperature = temperature,
             topP = topP, maxTokens = maxTokens,
+            thinkingMode = thinkingMode, thinkingStyle = thinkingStyle,
             onDelta = { c, rs -> if (c.isNotEmpty() || rs.isNotEmpty()) onChunk(c, rs) },
             prefs = prefs
         )
@@ -123,9 +193,14 @@ suspend fun streamChat(
             }
         }
 
-        // minimal=true 时仅发送广泛兼容的标准字段，用于对 stream_options / enable_thinking
+        // 思考字段：关闭时也必须显式下发关闭信号（见 ThinkingParams.kt），
+        // 否则服务端会用它的默认值，而 DeepSeek V4 / Qwen3.5 / GLM-4.6+ 默认都是「思考开启」。
+        val thinkingReq = thinkingRequest(protocol, thinkingStyle, baseUrl, model, thinkingMode)
+
+        // minimal=true 时仅发送广泛兼容的标准字段，用于对 stream_options / 思考参数
         // 等非标准字段敏感的服务商（如阶跃星辰 step-*、部分严格 OpenAI 端点）做回退重试。
-        fun buildBody(minimal: Boolean): JsonObject = JsonObject().apply {
+        // tune=false 时保留思考开关、只去掉调节字段（预算 / 强度），作为两段回退的中间档。
+        fun buildBody(minimal: Boolean, tune: Boolean = true): JsonObject = JsonObject().apply {
             addProperty("model", model)
             add("messages", gson.toJsonTree(apiMessages))
             addProperty("stream", true)
@@ -135,15 +210,15 @@ suspend fun streamChat(
             if (!minimal) {
                 // 请求服务端在流式结束时返回 token 用量（OpenAI 兼容；部分服务商不支持，失败会自动去掉重试）
                 add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
-                if (thinkingMode != ThinkingMode.OFF) addProperty("enable_thinking", true)
+                applyThinking(if (tune) thinkingReq else thinkingReq.withoutTuning())
             }
             if (tools != null && tools.isNotEmpty()) {
                 add("tools", gson.toJsonTree(tools))
             }
         }
 
-        fun execute(minimal: Boolean): okhttp3.Response {
-            val body = buildBody(minimal)
+        fun execute(minimal: Boolean, tune: Boolean = true): okhttp3.Response {
+            val body = buildBody(minimal, tune)
             reqSummary = "POST $requestUrl\nModel: $model\nMessages: $msgCount\nBody: ${body}"
             val request = Request.Builder()
                 .url(requestUrl)
@@ -154,13 +229,20 @@ suspend fun streamChat(
             return httpClient.newCall(request).execute()
         }
 
-        var resp = execute(minimal = false)
-        // 兼容性回退：收到 400 时去掉 stream_options / enable_thinking 等非标准字段重试一次，保证流式可用。
+        var resp = execute(minimal = false, tune = true)
+        // 兼容性回退（三段阶梯）：400 时先只去掉思考的调节字段、保留开关（多数服务商只是不认预算/强度，
+        // 去掉它们就能通），仍 400 再退到最简参数（连 stream_options 与思考开关一起去掉），保证流式可用。
         if (!resp.isSuccessful && resp.code == 400) {
             val firstErr = try { resp.body?.string() } catch (_: Exception) { "" }
             try { resp.close() } catch (_: Exception) {}
-            prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "streamChat", request = reqSummary, response = "HTTP 400: $firstErr", error = "回退到最简参数重试"), it) }
-            resp = execute(minimal = true)
+            prefs?.let { logThinkingFallback(it, "streamChat", reqSummary, firstErr, "回退：去掉思考调节字段、保留开关") }
+            resp = execute(minimal = false, tune = false)
+            if (!resp.isSuccessful && resp.code == 400) {
+                val secondErr = try { resp.body?.string() } catch (_: Exception) { "" }
+                try { resp.close() } catch (_: Exception) {}
+                prefs?.let { logThinkingFallback(it, "streamChat", reqSummary, secondErr, "回退到最简参数重试") }
+                resp = execute(minimal = true, tune = false)
+            }
         }
         response = resp
 
@@ -197,8 +279,12 @@ suspend fun streamChat(
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
 
-            if (trimmed.startsWith("data: ")) {
-                val data = trimmed.substring(6).trim()
+            // SSE 规范里字段名后跟一个可选的冒号加空格，"data:"（无空格）完全合法，
+            // Go/部分自建网关常这么发。曾经这里只认 "data: "，导致整条流一行都不匹配 →
+            // chunkCount=0、contentBuf 空，返回空结果且 error 为空，用户看到空白回复且无任何报错。
+            // 与 ApiProtocols.kt 的 startsWith("data:") 保持一致。
+            if (trimmed.startsWith("data:")) {
+                val data = trimmed.removePrefix("data:").trim()
                 if (data == "[DONE]") break
                 respBuf.appendLine(data)
                 chunkCount++
@@ -358,7 +444,8 @@ suspend fun streamChatCompletion(
     thinkingMode: ThinkingMode = ThinkingMode.OFF,
     onDelta: suspend (content: String, reasoning: String) -> Unit,
     prefs: android.content.SharedPreferences? = null,
-    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS
+    protocol: ApiProtocol = ApiProtocol.CHAT_COMPLETIONS,
+    thinkingStyle: ThinkingStyle = ThinkingStyle.AUTO
 ): RawStreamResult = withContext(Dispatchers.IO) {
     // 非 Chat Completions 协议走 ApiProtocols.kt 的独立实现（含工具映射）；下面这条路一行未改
     if (protocol != ApiProtocol.CHAT_COMPLETIONS) {
@@ -366,6 +453,7 @@ suspend fun streamChatCompletion(
             protocol = protocol, baseUrl = baseUrl, apiKey = apiKey, model = model,
             apiMessages = apiMessages, tools = tools,
             temperature = temperature, topP = topP, maxTokens = maxTokens,
+            thinkingMode = thinkingMode, thinkingStyle = thinkingStyle,
             onDelta = onDelta, prefs = prefs
         )
     }
@@ -374,7 +462,11 @@ suspend fun streamChatCompletion(
     var reader: java.io.BufferedReader? = null
     var reqSummary = "POST $requestUrl\nModel: $model\nMessages: ${apiMessages.size}"
     try {
-        fun buildBody(minimal: Boolean): JsonObject = JsonObject().apply {
+        // 思考字段：关闭时也必须显式下发关闭信号（见 ThinkingParams.kt）。
+        val thinkingReq = thinkingRequest(protocol, thinkingStyle, baseUrl, model, thinkingMode)
+
+        // tune=false 时保留思考开关、只去掉调节字段（预算 / 强度），用于 400 回退的中间档。
+        fun buildBody(minimal: Boolean, tune: Boolean = true): JsonObject = JsonObject().apply {
             addProperty("model", model)
             add("messages", gson.toJsonTree(apiMessages))
             addProperty("stream", true)
@@ -383,13 +475,13 @@ suspend fun streamChatCompletion(
             if (maxTokens > 0) addProperty("max_tokens", maxTokens)
             if (!minimal) {
                 add("stream_options", JsonObject().apply { addProperty("include_usage", true) })
-                // 与非 agent 路径一致：思考模式开启时请求 enable_thinking（部分服务商需要；不支持会在 400 回退时去掉）
-                if (thinkingMode != ThinkingMode.OFF) addProperty("enable_thinking", true)
+                // 与非 agent 路径一致：思考参数按供应商方言下发（不支持会在 400 回退阶梯里逐步去掉）
+                applyThinking(if (tune) thinkingReq else thinkingReq.withoutTuning())
             }
             if (!tools.isNullOrEmpty()) add("tools", gson.toJsonTree(tools))
         }
-        fun execute(minimal: Boolean): okhttp3.Response {
-            val body = buildBody(minimal)
+        fun execute(minimal: Boolean, tune: Boolean = true): okhttp3.Response {
+            val body = buildBody(minimal, tune)
             reqSummary = "POST $requestUrl\nModel: $model\nMessages: ${apiMessages.size}\nBody: $body"
             val request = Request.Builder()
                 .url(requestUrl)
@@ -400,12 +492,19 @@ suspend fun streamChatCompletion(
             return httpClient.newCall(request).execute()
         }
 
-        var resp = execute(minimal = false)
+        var resp = execute(minimal = false, tune = true)
+        // 三段阶梯：完整 → 只留开关 → 最简参数（同 streamChat，保证严格服务商也能流式可用）
         if (!resp.isSuccessful && resp.code == 400) {
             val firstErr = try { resp.body?.string() } catch (_: Exception) { "" }
             try { resp.close() } catch (_: Exception) {}
-            prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "agentStream", request = reqSummary, response = "HTTP 400: $firstErr", error = "回退到最简参数重试"), it) }
-            resp = execute(minimal = true)
+            prefs?.let { logThinkingFallback(it, "agentStream", reqSummary, firstErr, "回退：去掉思考调节字段、保留开关") }
+            resp = execute(minimal = false, tune = false)
+            if (!resp.isSuccessful && resp.code == 400) {
+                val secondErr = try { resp.body?.string() } catch (_: Exception) { "" }
+                try { resp.close() } catch (_: Exception) {}
+                prefs?.let { logThinkingFallback(it, "agentStream", reqSummary, secondErr, "回退到最简参数重试") }
+                resp = execute(minimal = true, tune = false)
+            }
         }
         response = resp
         if (!resp.isSuccessful) {
@@ -497,6 +596,15 @@ suspend fun streamChatCompletion(
         // ── 回退：流式 + tools 在部分服务商（如阿里 Qwen/百炼）下既不返回 content
         //    也不返回可解析的 tool_calls，导致 AgentEngine 拿到空结果而静默空白。
         //    此时用非流式重试一次，从 choices[0].message 取真实结果。
+        //
+        //    **回退请求的 HTTP 状态码必须冒泡出去**：曾经失败分支什么都不做，最终返回的
+        //    RawStreamResult 带着 error="" + httpCode=0，AgentEngine 的 `success = error.isEmpty()`
+        //    判成成功 → withKeyRotation 把这个坏 key 标成 OK，既不换备用 key 也不冷却，
+        //    用户看到「模型未返回内容（该模型可能不支持 function-calling 流式响应）」——
+        //    把配额/鉴权问题误导成模型不支持。A/R 路径早已如此，CC 是漏的。
+        var fbHttpCode = 0
+        var fbError = ""
+        var fbRetryAfter: Int? = null
         if (chunkCount == 0 || (contentBuf.isEmpty() && toolMap.values.none { it.name.isNotEmpty() })) {
             prefs?.let { LogStore.add(LogEntry(level = "WARN", tag = "agentStream", request = reqSummary, response = "流式无内容/无工具调用，回退非流式", error = "stream+tools fallback"), it) }
             val fbBody = JsonObject().apply {
@@ -506,7 +614,8 @@ suspend fun streamChatCompletion(
                 addProperty("temperature", temperature)
                 if (topP < 1.0f) addProperty("top_p", String.format("%.2f", topP).toFloat())
                 if (maxTokens > 0) addProperty("max_tokens", maxTokens)
-                if (thinkingMode != ThinkingMode.OFF) addProperty("enable_thinking", true)
+                // 非流式回退：无 minimal/tune 分层，直接按方言下发完整思考字段
+                applyThinking(thinkingReq)
                 if (!tools.isNullOrEmpty()) add("tools", gson.toJsonTree(tools))
             }
             try {
@@ -548,12 +657,30 @@ suspend fun streamChatCompletion(
                                     }
                                 }
                             }
+                        } else {
+                            // 200 但没有 message 字段：仍视为没拿到内容，必须冒泡出去。
+                            // （这个 else 也是编译要求：外层 if/else 处于 withContext 的值位置，
+                            //   两个分支都必须是值，否则 "'if' must have both main and 'else' branches"）
+                            fbHttpCode = fbResp.code
+                            fbError = "流式无内容，回退响应缺少 message 字段（HTTP ${fbResp.code}）"
                         }
+                    } else {
+                        // 回退请求也失败了：把状态码与错误体冒泡出去，
+                        // 让密钥轮换能识别 401/403（换 key）与 429（冷却 + Retry-After）。
+                        fbHttpCode = fbResp.code
+                        fbRetryAfter = fbResp.header("Retry-After")?.trim()?.toIntOrNull()
+                        val errBody = try { fbResp.body?.string() ?: "" } catch (_: Exception) { "" }
+                        fbError = "流式无内容，回退请求失败（HTTP ${fbResp.code}）" +
+                            if (errBody.isBlank()) "" else "：${errBody.take(300)}"
+                        logFallbackError(fbError, prefs, reqSummary)
                     }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 throw kotlinx.coroutines.CancellationException()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                // 回退本身抛异常（超时/网络中断）：同样要冒泡，不能静默当作成功
+                fbError = "流式无内容，回退请求异常：${e.message}"
+                logFallbackError(fbError, prefs, reqSummary)
             }
         }
 
@@ -573,10 +700,17 @@ suspend fun streamChatCompletion(
             )
         }
         prefs?.let { LogStore.add(LogEntry(level = "INFO", tag = "agentStream", request = reqSummary, response = "HTTP ${resp.code}\nChunks: $chunkCount, tools: ${toolCalls.size}, finish: $finishReason"), it) }
+        // 成功时带上真实状态码（以前恒为 0，上层拿不到任何信号）；
+        // 失败时把回退请求的状态码/错误/Retry-After 冒泡出去，否则
+        // AgentEngine 的 `success = error.isEmpty()` 会把坏 key 判成成功。
+        val hadContent = contentBuf.isNotEmpty() || reasoningBuf.isNotEmpty() || toolCalls.isNotEmpty()
         return@withContext RawStreamResult(
             content = contentBuf.toString(), reasoning = reasoningBuf.toString(),
             toolCalls = toolCalls, finishReason = finishReason,
-            promptTokens = usagePrompt, completionTokens = usageCompletion, totalTokens = usageTotal
+            promptTokens = usagePrompt, completionTokens = usageCompletion, totalTokens = usageTotal,
+            error = if (hadContent) "" else fbError.ifEmpty { "模型未返回任何内容（流式与回退均为空）" },
+            httpCode = if (hadContent) resp.code else fbHttpCode,
+            retryAfterSec = if (hadContent) null else fbRetryAfter
         )
     } catch (_: kotlinx.coroutines.CancellationException) {
         throw kotlinx.coroutines.CancellationException()

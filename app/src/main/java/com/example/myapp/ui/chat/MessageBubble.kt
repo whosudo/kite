@@ -63,6 +63,7 @@ import com.example.myapp.formatFileSize
 import com.example.myapp.util.hexLuminance
 import com.example.myapp.ui.markdown.CodeBlockView
 import com.example.myapp.ui.markdown.MarkdownText
+import com.example.myapp.ui.markdown.StreamingMarkdownText
 import com.example.myapp.ui.markdown.hasCodeBlock
 
 // ═══════════════════════ 消息气泡 ═══════════════════════
@@ -157,19 +158,28 @@ fun MessageBubble(
                 }
             }
         }
-        // 思考内容（仅思考模式开启时显示）
-        if (thinkingMode != ThinkingMode.OFF && message.reasoningContent.isNotEmpty()) {
+        // 思考内容。两种情形都要显示：
+        // 1) 思考模式开启：照旧，流式期间自动展开、结束后延时折叠；
+        // 2) 思考模式关闭但模型仍然返回了 reasoning（无法关闭思考的推理模型）：
+        //    标题注明原因，并且**始终默认折叠**，不随流式自动展开。
+        val reasoningForced = thinkingMode == ThinkingMode.OFF && message.reasoningContent.isNotEmpty()
+        if (message.reasoningContent.isNotEmpty()) {
             var expanded by remember { mutableStateOf(false) }
             val wasReasoningActive = remember { mutableStateOf(isReasoningActive) }
 
             LaunchedEffect(isReasoningActive) {
-                if (isReasoningActive) {
-                    expanded = true
-                } else if (wasReasoningActive.value) {
-                    kotlinx.coroutines.delay(1000)
-                    expanded = false
+                if (reasoningForced) {
+                    // 默认折叠：这一档不自动展开
+                    wasReasoningActive.value = isReasoningActive
+                } else {
+                    if (isReasoningActive) {
+                        expanded = true
+                    } else if (wasReasoningActive.value) {
+                        kotlinx.coroutines.delay(1000)
+                        expanded = false
+                    }
+                    wasReasoningActive.value = isReasoningActive
                 }
-                wasReasoningActive.value = isReasoningActive
             }
 
             Surface(
@@ -181,9 +191,12 @@ fun MessageBubble(
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("思考过程", fontSize = 11.sp,
+                        Text(
+                            text = if (reasoningForced) "思考过程（该模型无法关闭思考）" else "思考过程",
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
-                            fontWeight = FontWeight.Medium)
+                            fontWeight = FontWeight.Medium
+                        )
                         if (!isReasoningActive && thinkingElapsedMs > 0) {
                             Spacer(Modifier.width(4.dp))
                             Text("(${thinkingElapsedMs / 1000}s)", fontSize = 10.sp,
@@ -396,14 +409,15 @@ fun MessageBubble(
                                         }
                                     }
                                 }
-                            } else if (isReasoningActive) {
-                                // 流式生成中：轻量纯文本渲染，避免每 token 重新解析 Markdown/Markwon（完成后一次性渲染）
-                                Text(
-                                    text = content,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            } else if (isReasoningActive && !hasCodeBlock(content)) {
+                                // 流式生成中：已完成的段落走 Markdown 渲染，仍在增长的最后一块用纯文本，
+                                // 避免每个 token 重新解析整篇 Markdown（切分规则见 splitStreamingMarkdown）
+                                StreamingMarkdownText(
+                                    markdown = content,
                                     color = bubbleColor,
                                     fontSize = appConfig.messageFontSize.sp,
-                                    lineHeight = (appConfig.messageFontSize + 7).sp
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    appConfig = appConfig
                                 )
                             } else if (!hasCodeBlock(content)) {
                                 // 纯 Markdown

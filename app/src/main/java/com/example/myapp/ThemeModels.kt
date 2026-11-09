@@ -49,7 +49,20 @@ data class AppConfig(
     // 每轮对话后自动提炼「值得长期记住的用户事实」入库（需 memoryEnabled）。
     val memoryAutoCapture: Boolean = true,
     // AI 功能
-    val autoTitle: Boolean = true
+    val autoTitle: Boolean = true,
+    // 发送按钮图标样式（见 sendButtonStyles）
+    val sendButtonStyle: String = "arrow_up"
+)
+
+/** 可选发送按钮图标。[id] 持久化在 [AppConfig.sendButtonStyle] 里。 */
+data class SendButtonStyleOption(val id: String, val label: String)
+
+val sendButtonStyles = listOf(
+    SendButtonStyleOption("arrow_up", "箭头"),
+    SendButtonStyleOption("plane", "纸飞机"),
+    SendButtonStyleOption("ring_arrow", "圆环箭头"),
+    SendButtonStyleOption("spark", "星光"),
+    SendButtonStyleOption("double_arrow", "双箭头")
 )
 
 // 7 种精心设计的主题，每种都有鲜明的视觉辨识度和良好的对比度

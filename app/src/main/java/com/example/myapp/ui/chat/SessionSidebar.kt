@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -53,12 +55,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.myapp.ChatSession
 import com.example.myapp.formatTimeAgo
+import com.example.myapp.searchSessions
 // ═══════════════════════ 会话侧边栏 ═══════════════════════
 //
 // 从 Screens.kt 拆出。含 SessionSidebar + 其私有子组件 SectionHeader / SessionItem /
@@ -91,20 +96,17 @@ fun SessionSidebar(
     onOpenSettings: () -> Unit,
     onClearAll: () -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     var searchQuery by remember { mutableStateOf("") }
     var sessionsExpanded by remember { mutableStateOf(true) }
     var prefsExpanded by remember { mutableStateOf(true) }
     var contextMenuSessionId by remember { mutableStateOf<String?>(null) }
 
-    // 直接读 sessions.size 保证列表增删时重新计算
-    val filteredSessions = remember(sessions.size, searchQuery) {
-        if (searchQuery.isBlank()) sessions.toList()
-        else sessions.filter { it.title.contains(searchQuery, ignoreCase = true) }
-            .sortedByDescending { it.updatedAt }
-            .sortedByDescending { it.pinned }
-    }
-    val pinnedSessions = remember(sessions.size) { sessions.filter { it.pinned } }
-    val normalSessions = remember(sessions.size) { sessions.filter { !it.pinned } }
+    // 列表规模很小（几十条），每次组合直接计算，**不要**用 remember(sessions.size, ...)：
+    // 那个 key 在标题/消息内容变化时不会重算，是「搜索失效」的根因之一。
+    val searchResults = searchSessions(sessions, searchQuery)
+    val pinnedResults = searchResults.filter { it.session.pinned }
+    val normalResults = searchResults.filter { !it.session.pinned }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // ── 批量管理工具栏 ──
@@ -175,6 +177,8 @@ fun SessionSidebar(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                             textStyle = androidx.compose.ui.text.TextStyle(
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -209,69 +213,80 @@ fun SessionSidebar(
                 title = "\u4f1a\u8bdd",
                 expanded = sessionsExpanded,
                 onToggle = { sessionsExpanded = !sessionsExpanded },
-                count = filteredSessions.size
+                count = searchResults.size
             )
 
             if (sessionsExpanded) {
-            if (filteredSessions.isEmpty()) {
-                Text(
-                    text = "\u6682\u65e0\u4f1a\u8bdd",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
-            } else {
-                // ── 置顶 ──
-                if (pinnedSessions.isNotEmpty()) {
+                if (searchResults.isEmpty()) {
                     Text(
-                        text = "\u7f6e\u9876",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        text = if (sessions.isEmpty()) "暂无会话"
+                        else "没有匹配「$searchQuery」的会话",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                     )
-                    pinnedSessions.forEach { session ->
-                        SessionItem(
-                            session = session,
-                            presetName = presetNames[session.presetId] ?: "",
-                            isActive = session.id == activeSessionId,
-                            isBatchMode = isBatchMode,
-                            isChecked = session.id in batchDeleteIds,
-                            showContextMenu = contextMenuSessionId == session.id,
-                            onClick = { onSessionClick(session.id) },
-                            onLongClick = { onSessionLongClick(session.id) },
-                            onToggleContextMenu = { contextMenuSessionId = if (contextMenuSessionId == session.id) null else session.id },
-                            onDismissContextMenu = { contextMenuSessionId = null },
-                            onRename = { contextMenuSessionId = null; onRenameSession(session.id) },
-                            onTogglePin = { contextMenuSessionId = null; onTogglePin(session.id) },
-                            onDelete = { contextMenuSessionId = null; onDeleteSession(session.id) }
+                } else {
+                    // ── 置顶（分组基于过滤后的结果，不是未过滤的会话）──
+                    if (pinnedResults.isNotEmpty()) {
+                        Text(
+                            text = "\u7f6e\u9876",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                         )
+                        pinnedResults.forEach { result ->
+                            val session = result.session
+                            SessionItem(
+                                session = session,
+                                presetName = presetNames[session.presetId] ?: "",
+                                snippet = result.snippet,
+                                isActive = session.id == activeSessionId,
+                                isBatchMode = isBatchMode,
+                                isChecked = session.id in batchDeleteIds,
+                                showContextMenu = contextMenuSessionId == session.id,
+                                onClick = { onSessionClick(session.id) },
+                                onLongClick = { onSessionLongClick(session.id) },
+                                onToggleContextMenu = {
+                                    contextMenuSessionId =
+                                        if (contextMenuSessionId == session.id) null else session.id
+                                },
+                                onDismissContextMenu = { contextMenuSessionId = null },
+                                onRename = { contextMenuSessionId = null; onRenameSession(session.id) },
+                                onTogglePin = { contextMenuSessionId = null; onTogglePin(session.id) },
+                                onDelete = { contextMenuSessionId = null; onDeleteSession(session.id) }
+                            )
+                        }
                     }
-                }
 
-                // ── 普通 ──
-                if (normalSessions.isNotEmpty()) {
-                    if (pinnedSessions.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
+                    // ── 普通 ──
+                    if (normalResults.isNotEmpty()) {
+                        if (pinnedResults.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        normalResults.forEach { result ->
+                            val session = result.session
+                            SessionItem(
+                                session = session,
+                                presetName = presetNames[session.presetId] ?: "",
+                                snippet = result.snippet,
+                                isActive = session.id == activeSessionId,
+                                isBatchMode = isBatchMode,
+                                isChecked = session.id in batchDeleteIds,
+                                showContextMenu = contextMenuSessionId == session.id,
+                                onClick = { onSessionClick(session.id) },
+                                onLongClick = { onSessionLongClick(session.id) },
+                                onToggleContextMenu = {
+                                    contextMenuSessionId =
+                                        if (contextMenuSessionId == session.id) null else session.id
+                                },
+                                onDismissContextMenu = { contextMenuSessionId = null },
+                                onRename = { contextMenuSessionId = null; onRenameSession(session.id) },
+                                onTogglePin = { contextMenuSessionId = null; onTogglePin(session.id) },
+                                onDelete = { contextMenuSessionId = null; onDeleteSession(session.id) }
+                            )
+                        }
                     }
-                    normalSessions.forEach { session ->
-                        SessionItem(
-                            session = session,
-                            presetName = presetNames[session.presetId] ?: "",
-                            isActive = session.id == activeSessionId,
-                            isBatchMode = isBatchMode,
-                            isChecked = session.id in batchDeleteIds,
-                            showContextMenu = contextMenuSessionId == session.id,
-                            onClick = { onSessionClick(session.id) },
-                            onLongClick = { onSessionLongClick(session.id) },
-                            onToggleContextMenu = { contextMenuSessionId = if (contextMenuSessionId == session.id) null else session.id },
-                            onDismissContextMenu = { contextMenuSessionId = null },
-                            onRename = { contextMenuSessionId = null; onRenameSession(session.id) },
-                            onTogglePin = { contextMenuSessionId = null; onTogglePin(session.id) },
-                            onDelete = { contextMenuSessionId = null; onDeleteSession(session.id) }
-                        )
-                    }
-                }
                 }
             }
         }
@@ -361,6 +376,8 @@ private fun SectionHeader(
 private fun SessionItem(
     session: ChatSession,
     presetName: String,
+    // 搜索命中正文时的片段（标题命中或未搜索时为空串，不渲染额外行）
+    snippet: String = "",
     isActive: Boolean,
     isBatchMode: Boolean,
     isChecked: Boolean,
@@ -453,6 +470,15 @@ private fun SessionItem(
                             text = timeAgo,
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        )
+                    }
+                    if (snippet.isNotEmpty()) {
+                        Text(
+                            text = snippet,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
