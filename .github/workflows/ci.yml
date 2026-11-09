@@ -1,11 +1,16 @@
-# 轻量档：日常 push / PR 触发，detekt + JVM 单测 + assembleDebug。
-# 全量档（release 构建与模拟器 instrumented 测试）在 release.yml，打 tag 或手动触发。
+# 日常档：push / PR 触发，detekt + JVM 单测 + **assembleRelease**。
+# 产物是可安装签名的 release APK（app-release），不再是 debug 包。
+# 全量档（GitHub Release 发布）在 release.yml，打 tag 或手动触发。
+#
+# 为什么 push 也出 release：debug 包体积 ~35MB 且带调试符号，实际装机验证没有意义；
+# release 包 ~7MB、开了 R8 + 资源压缩，才是要分发的那一份。
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -41,16 +46,17 @@ jobs:
           # PR 只读缓存，避免 fork 分支写爆缓存配额
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      - name: detekt + JVM 单测 + assembleDebug（对应本地 wsl_check.sh）
-        run: ./gradlew detekt testDebugUnitTest assembleDebug --console=plain
+      # release 构建自带 R8 + 资源压缩；keystore 在库内，签名开箱即用（见 AGENTS.md §7.7）
+      - name: detekt + JVM 单测 + assembleRelease（对应本地 wsl_check.sh）
+        run: ./gradlew detekt testDebugUnitTest assembleRelease --console=plain
 
-      - name: Upload app-debug.apk
+      - name: Upload app-release.apk
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: app-release
+          path: app/build/outputs/apk/release/app-release.apk
           # 私有仓库制品存储仅 500MB，短保留期省配额
-          retention-days: 7
+          retention-days: 14
 
       - name: Upload test reports
         if: always()
