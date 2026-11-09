@@ -14,8 +14,15 @@ import com.google.gson.reflect.TypeToken
 
 internal val gson = Gson()
 
+/**
+ * 思考强度。声明序即 UI 上 chip 的循环顺序（见 `nextThinkingMode`）。
+ *
+ * 从低到高：关闭 → 低 → 中 → 高 → 最高。
+ * 「最高」用于需要深度推理的任务（复杂代码审查、多步数学），
+ * 代价是 token 消耗与延迟明显上升，所以默认仍是「关闭」。
+ */
 enum class ThinkingMode(val label: String) {
-    OFF("关闭"), LOW("低"), MEDIUM("中"), HIGH("高")
+    OFF("关闭"), LOW("低"), MEDIUM("中"), HIGH("高"), MAX("最高")
 }
 
 // ═══════════════════════ API 提供商 ═══════════════════════

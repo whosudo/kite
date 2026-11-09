@@ -454,7 +454,11 @@ class SetSessionParamsTool : Tool {
             session.sessionSettings = ss
             args.str("thinking_mode")?.let { m ->
                 val mode = when (m.lowercase()) {
-                    "low" -> ThinkingMode.LOW; "medium" -> ThinkingMode.MEDIUM; "high" -> ThinkingMode.HIGH; else -> ThinkingMode.OFF
+                    "low" -> ThinkingMode.LOW
+                    "medium" -> ThinkingMode.MEDIUM
+                    "high" -> ThinkingMode.HIGH
+                    "max" -> ThinkingMode.MAX
+                    else -> ThinkingMode.OFF
                 }
                 session.thinkingMode = mode; changes.add("思考=${mode.label}")
             }

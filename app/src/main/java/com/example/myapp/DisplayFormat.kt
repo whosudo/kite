@@ -84,3 +84,25 @@ fun compactContextLabel(tokens: Int): String {
         if (k % 1.0 == 0.0) "${k.toInt()}K" else String.format(Locale.ROOT, "%.0fK", k)
     }
 }
+
+/**
+ * 把任意标签截到最多 [maxChars] 个字符，超出补省略号。
+ *
+ * 专门给顶栏的预设名称胶囊用：名字一长（如「代码审查专家」6 字、
+ * 「资深后端架构评审」8 字）就会把同一 `FlowRow` 里的「思考X」「模型名」
+ * 整体挤到下一行或直接溢出。固定宽度比固定字数更不可控——不同字符宽度不一，
+ * 中英文混排时视觉长度差很大，所以按**字符数**收敛，结果可预测、可单测。
+ *
+ * 按 code point 而非 `Char` 计数，避免把 emoji（代理对）截成半个字符。
+ * 空白会先 trim，否则「 长名字 」截完看着像多了省略号。
+ *
+ * @param maxChars 最多保留的字符数；`<= 0` 时直接返回空串
+ */
+fun ellipsizeLabel(text: String, maxChars: Int = 4): String {
+    if (maxChars <= 0) return ""
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return ""
+    // 逐 code point 计数：emoji / 生僻字是代理对，按 Char 数会把它们切成乱码
+    val end = trimmed.offsetByCodePoints(0, minOf(maxChars, trimmed.codePointCount(0, trimmed.length)))
+    return if (end >= trimmed.length) trimmed else trimmed.substring(0, end) + "…"
+}

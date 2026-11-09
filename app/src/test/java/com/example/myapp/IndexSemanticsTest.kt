@@ -76,15 +76,31 @@ class IndexSemanticsTest {
 
     @Test
     fun nextMode_cyclesThroughAll() {
-        // 声明序 OFF → LOW → MEDIUM → HIGH → OFF
+        // 声明序 OFF → LOW → MEDIUM → HIGH → MAX → OFF
         assertEquals(ThinkingMode.LOW, nextThinkingMode(ThinkingMode.OFF))
         assertEquals(ThinkingMode.MEDIUM, nextThinkingMode(ThinkingMode.LOW))
         assertEquals(ThinkingMode.HIGH, nextThinkingMode(ThinkingMode.MEDIUM))
+        assertEquals(ThinkingMode.MAX, nextThinkingMode(ThinkingMode.HIGH))
     }
 
     @Test
     fun nextMode_wrapsAround() {
-        assertEquals("最后一个之后回到第一个", ThinkingMode.OFF, nextThinkingMode(ThinkingMode.HIGH))
+        assertEquals("最后一个之后回到第一个", ThinkingMode.OFF, nextThinkingMode(ThinkingMode.MAX))
+    }
+
+    @Test
+    fun thinkingMode_hasFiveLevelsInRisingOrder() {
+        // UI 上的文案：思考关闭 / 思考低 / 思考中 / 思考高 / 思考最高
+        assertEquals(
+            listOf("关闭", "低", "中", "高", "最高"),
+            ThinkingMode.values().map { it.label }
+        )
+        // 预算与 effort 必须随档位单调不降（否则「最高」反而比「高」省）
+        val budgets = ThinkingMode.values().map { thinkingBudget(it) }
+        assertEquals("预算应随档位单调不降", budgets.sorted(), budgets)
+        assertEquals("最高档必须严格大于高档", true, thinkingBudget(ThinkingMode.MAX) > thinkingBudget(ThinkingMode.HIGH))
+        val efforts = ThinkingMode.values().map { thinkingEffort(it) }
+        assertEquals(listOf("none", "low", "medium", "high", "high"), efforts)
     }
 
     @Test

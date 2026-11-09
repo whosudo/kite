@@ -48,12 +48,22 @@ private const val BUDGET_LOW = 1024
 private const val BUDGET_MEDIUM = 4096
 private const val BUDGET_HIGH = 16384
 
+/**
+ * 「最高」档的预算。
+ *
+ * 比 HIGH 再翻一倍：留给多步推理/长链工具规划。
+ * 注意调用方会取 `max(budget + 1024, 用户设的 max_tokens)`，
+ * 所以这里只负责表达「想要多少思考预算」，不负责保证能塞下。
+ */
+private const val BUDGET_MAX = 32768
+
 /** 档位 → 预算 token。 */
 fun thinkingBudget(mode: ThinkingMode): Int = when (mode) {
     ThinkingMode.OFF -> 0
     ThinkingMode.LOW -> BUDGET_LOW
     ThinkingMode.MEDIUM -> BUDGET_MEDIUM
     ThinkingMode.HIGH -> BUDGET_HIGH
+    ThinkingMode.MAX -> BUDGET_MAX
 }
 
 /** 档位 → `reasoning_effort` 字符串。 */
@@ -62,6 +72,9 @@ fun thinkingEffort(mode: ThinkingMode): String = when (mode) {
     ThinkingMode.LOW -> "low"
     ThinkingMode.MEDIUM -> "medium"
     ThinkingMode.HIGH -> "high"
+    // OpenAI 系目前只到 high；「最高」对它们退化为 high，
+    // 但预算（thinking_budget 方言）仍按 BUDGET_MAX 下发，不吃亏。
+    ThinkingMode.MAX -> "high"
 }
 
 /**

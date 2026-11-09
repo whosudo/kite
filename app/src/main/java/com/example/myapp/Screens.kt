@@ -1876,39 +1876,20 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                 )
                                 val presetName = presetById[activeSession.presetId]?.name ?: "角色"
                                 Text(
-                                    text = presetName,
+                                    // 最多 4 字 + 省略号：名字一长（如「代码审查专家」）会把
+                                    // 同一 FlowRow 里的「思考X」与模型胶囊挤开，甚至整体溢出。
+                                    text = ellipsizeLabel(presetName, maxChars = 4),
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .clickable { showPresetSelector = true }
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
-                                // Agent 开关：会话级设置，但会把「上次选择」写到全局偏好，
-                                // 新会话沿用，避免一新建对话又变回开启。
-                                val agentOn = activeSession.sessionSettings.agentModeEnabled
-                                Text(
-                                    text = if (agentOn) "Agent 开" else "Agent 关",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (agentOn) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            val next = !agentOn
-                                            activeSession.sessionSettings =
-                                                activeSession.sessionSettings.copy(agentModeEnabled = next)
-                                            saveAgentModeEnabled(prefs, next)
-                                            saveAll()
-                                        }
-                                        .background(
-                                            if (agentOn) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                                )
+                                // Agent 开关已移到输入栏（与文件/图片/联网搜索同列），
+                                // 顶栏只留模型、思考、角色三个胶囊，不再挤。
                             }
                         }
                     },
@@ -2438,6 +2419,16 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     onAttachFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onAttachImage = { filePickerLauncher.launch(arrayOf("image/*")) },
                     onFullscreen = { showFullscreenInput = true },
+                    // Agent 快捷开关（从顶栏移下来）：会话级设置，同时把「上次选择」写全局偏好，
+                    // 新会话沿用，避免一新建对话又变回开启。
+                    agentEnabled = activeSession.sessionSettings.agentModeEnabled,
+                    onToggleAgent = {
+                        val next = !activeSession.sessionSettings.agentModeEnabled
+                        activeSession.sessionSettings =
+                            activeSession.sessionSettings.copy(agentModeEnabled = next)
+                        saveAgentModeEnabled(prefs, next)
+                        saveAll()
+                    },
                     sendButtonStyle = appConfig.sendButtonStyle
                 )
             }

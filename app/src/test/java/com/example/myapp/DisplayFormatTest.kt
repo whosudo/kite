@@ -146,4 +146,49 @@ class DisplayFormatTest {
             formatAbsoluteTime(ts, Locale.US)
         )
     }
+
+    // ── ellipsizeLabel：顶栏胶囊按字符数收敛 ──
+
+    @Test
+    fun ellipsizeLabel_truncatesLongNameWithEllipsis() {
+        // 用户提的例子：代码审查专家 → 代码审查…
+        assertEquals("代码审查…", ellipsizeLabel("代码审查专家"))
+        assertEquals("代码审查…", ellipsizeLabel("代码审查专家", maxChars = 4))
+        // 恰好 4 字不截断（不该无缘故加省略号）
+        assertEquals("代码审查", ellipsizeLabel("代码审查"))
+        // 5 字才截
+        assertEquals("代码审…", ellipsizeLabel("代码审查家", maxChars = 3))
+    }
+
+    @Test
+    fun ellipsizeLabel_keepsShortNamesIntact() {
+        assertEquals("角色", ellipsizeLabel("角色"))
+        assertEquals("a", ellipsizeLabel("a"))
+        assertEquals("", ellipsizeLabel(""))
+        assertEquals("", ellipsizeLabel("   "))
+        assertEquals("", ellipsizeLabel("代码", maxChars = 0))
+        assertEquals("", ellipsizeLabel("代码", maxChars = -1))
+    }
+
+    @Test
+    fun ellipsizeLabel_trimsWhitespaceFirst() {
+        // 不 trim 的话「 长名字 」截完看着像多了一层空格
+        assertEquals("代码审查…", ellipsizeLabel("  代码审查专家  "))
+    }
+
+    @Test
+    fun ellipsizeLabel_countsCodePointsNotChars() {
+        // emoji 是代理对：按 Char 截会切出半个字符（乱码）。按 code point 不会。
+        val emoji = "😀😀😀😀😀"      // 5 个 emoji = 10 个 Char
+        val out = ellipsizeLabel(emoji, maxChars = 4)
+        assertEquals("4 个 emoji + 省略号", "😀😀😀😀…", out)
+        assertEquals("保留的必须是完整 emoji", 4, out.removeSuffix("…").codePointCount(0, out.removeSuffix("…").length))
+    }
+
+    @Test
+    fun ellipsizeLabel_englishAndMixedNames() {
+        // 英文按字符数算，不按单词算：「Code Reviewer」前 4 个字符是 "Code"
+        assertEquals("Code…", ellipsizeLabel("Code Reviewer"))
+        assertEquals("Kotl…", ellipsizeLabel("Kotlin 助手"))
+    }
 }
