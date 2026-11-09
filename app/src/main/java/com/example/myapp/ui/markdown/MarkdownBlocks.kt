@@ -380,7 +380,6 @@ fun MarkdownTable(
     appConfig: AppConfig = AppConfig()
 ) {
     var showFullscreen by remember { mutableStateOf(false) }
-    val surfaceColor = MaterialTheme.colorScheme.surfaceVariant
     val primaryColor = MaterialTheme.colorScheme.primary
     val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
     val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
@@ -402,8 +401,9 @@ fun MarkdownTable(
     else MaterialTheme.colorScheme.onSurfaceVariant
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = surfaceColor.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, borderColor),
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
     ) {
@@ -478,7 +478,7 @@ fun MarkdownTable(
                     .padding(6.dp)
                     .clip(RoundedCornerShape(6.dp))
                     .clickable { showFullscreen = true }
-                    .background(onPrimaryColor.copy(alpha = 0.25f))
+                    .background(primaryColor)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
@@ -619,15 +619,13 @@ fun CodeBlockView(
         blue = (bgColor.blue + 0.1f).coerceAtMost(1f))
 
     val langLabel = language.ifEmpty { "code" }
-    val langColor = remember(langLabel) {
-        val hue = (langLabel.hashCode() and 0x7FFFFFFF) % 360
-        Color.hsl(hue.toFloat(), 0.5f, 0.6f)
-    }
-    val copyColor = Color(0xFF888888)
+    // 单一强调色（浅紫），不再按语言 hash 取随机色
+    val langColor = Color(0xFFB4B5FF)
+    val copyColor = Color(0xFF9A9AA2)
     val copiedColor = Color(0xFF27C93F)
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bgColor,
         tonalElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
@@ -636,33 +634,15 @@ fun CodeBlockView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(headerBg, RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                    .background(headerBg, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(Color(0xFFFF5F56), CircleShape)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(Color(0xFFFFBD2E), CircleShape)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(Color(0xFF27C93F), CircleShape)
-                    )
-                    Spacer(Modifier.width(10.dp))
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = langColor.copy(alpha = 0.2f)
+                        shape = RoundedCornerShape(5.dp),
+                        color = langColor.copy(alpha = 0.18f)
                     ) {
                         Text(
                             text = langLabel,

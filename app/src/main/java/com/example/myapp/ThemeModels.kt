@@ -77,7 +77,7 @@ data class CodeBlockThemeColors(
 )
 
 val codeBlockPresets = mapOf(
-    "dark" to CodeBlockThemeColors("#1A1A2E", "#16213E", "#E0E0E0"),
+    "dark" to CodeBlockThemeColors("#1B1C20", "#26272C", "#E6E6E3"),
     "monokai" to CodeBlockThemeColors("#272822", "#1E1F1C", "#F8F8F2"),
     "light" to CodeBlockThemeColors("#F5F5F5", "#E8E8E8", "#333333")
 )

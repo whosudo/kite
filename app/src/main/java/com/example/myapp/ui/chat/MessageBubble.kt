@@ -60,6 +60,7 @@ import com.example.myapp.MessageAttachment
 import com.example.myapp.ThinkingMode
 import com.example.myapp.fileTypeEmoji
 import com.example.myapp.formatFileSize
+import com.example.myapp.util.hexLuminance
 import com.example.myapp.ui.markdown.CodeBlockView
 import com.example.myapp.ui.markdown.MarkdownText
 import com.example.myapp.ui.markdown.hasCodeBlock
@@ -286,23 +287,14 @@ fun MessageBubble(
                     else Color.Transparent,
                     tonalElevation = 0.dp
                 ) {
+                    val onCustomBubble = { hex: String, fallback: Color ->
+                        hexLuminance(hex)?.let { if (it > 0.5f) Color(0xFF1A1A1A) else Color(0xFFF0F0F0) } ?: fallback
+                    }
                     val bubbleColor = if (isUser && appConfig.userBubbleColor.isNotEmpty())
-                        try {
-                            val c = android.graphics.Color.parseColor(appConfig.userBubbleColor)
-                            val lum = (0.299 * android.graphics.Color.red(c) +
-                                0.587 * android.graphics.Color.green(c) +
-                                0.114 * android.graphics.Color.blue(c)) / 255
-                            if (lum > 0.5) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
-                        } catch (_: Exception) { MaterialTheme.colorScheme.onPrimary }
+                        onCustomBubble(appConfig.userBubbleColor, MaterialTheme.colorScheme.onPrimaryContainer)
                     else if (isUser) MaterialTheme.colorScheme.onPrimaryContainer
                     else if (appConfig.aiBubbleColor.isNotEmpty())
-                        try {
-                            val c = android.graphics.Color.parseColor(appConfig.aiBubbleColor)
-                            val lum = (0.299 * android.graphics.Color.red(c) +
-                                0.587 * android.graphics.Color.green(c) +
-                                0.114 * android.graphics.Color.blue(c)) / 255
-                            if (lum > 0.5) Color(0xFF1A1A1A) else Color(0xFFF0F0F0)
-                        } catch (_: Exception) { MaterialTheme.colorScheme.onSurface }
+                        onCustomBubble(appConfig.aiBubbleColor, MaterialTheme.colorScheme.onSurface)
                     else MaterialTheme.colorScheme.onSurface
                     val content = message.content.ifEmpty { " " }
                     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp

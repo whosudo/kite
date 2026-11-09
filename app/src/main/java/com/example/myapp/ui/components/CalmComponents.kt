@@ -57,7 +57,7 @@ internal fun calmToneColors(tone: CalmTone): Pair<Color, Color> {
             val fg = if (dark) Color(0xFF4ADE80) else Color(0xFF16A34A)
             fg.copy(alpha = if (dark) 0.15f else 0.10f) to fg
         }
-        CalmTone.Danger -> cs.errorContainer to cs.error
+        CalmTone.Danger -> cs.errorContainer to cs.onErrorContainer
         CalmTone.Warning -> {
             val fg = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
             fg.copy(alpha = if (dark) 0.15f else 0.10f) to fg
@@ -116,12 +116,11 @@ internal fun CalmBadge(text: String, tone: CalmTone = CalmTone.Neutral) {
 @Composable
 internal fun CalmChip(text: String, selected: Boolean, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val dark = cs.background.luminance() < 0.5f
     Text(
         text = text,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.Medium,
-        color = if (selected) (if (dark) cs.onPrimary else cs.onPrimary) else cs.onSurfaceVariant,
+        color = if (selected) cs.onPrimary else cs.onSurfaceVariant,
         modifier = Modifier
             .clip(CircleShape)
             .background(if (selected) cs.primary else cs.surface)

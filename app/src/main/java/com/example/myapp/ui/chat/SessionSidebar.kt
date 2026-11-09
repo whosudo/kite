@@ -191,7 +191,14 @@ fun SessionSidebar(
                     }
                 }
             }
-            FilledTonalIconButton(onClick = onNewSession, modifier = Modifier.size(40.dp)) {
+            FilledTonalIconButton(
+                onClick = onNewSession,
+                modifier = Modifier.size(40.dp),
+                colors = androidx.compose.material3.IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            ) {
                 Icon(Icons.Default.Add, "新建", modifier = Modifier.size(20.dp))
             }
         }

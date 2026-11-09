@@ -103,6 +103,8 @@ fun MyAppTheme(
                 darkColorScheme(
                     primary = darkPrimary,
                     onPrimary = Color(0xFFFFFFFF),
+                    primaryContainer = darkPrimary.copy(alpha = 0.22f),
+                    onPrimaryContainer = darkPrimary,
                     secondary = darkSecondary,
                     onSecondary = Color(0xFFFFFFFF),
                     tertiary = darkTertiary,
@@ -121,6 +123,8 @@ fun MyAppTheme(
                 lightColorScheme(
                     primary = lightPrimary,
                     onPrimary = Color(0xFFFFFFFF),
+                    primaryContainer = lightPrimary.copy(alpha = 0.12f),
+                    onPrimaryContainer = lightPrimary,
                     secondary = lightSecondary,
                     onSecondary = Color(0xFFFFFFFF),
                     tertiary = lightTertiary,

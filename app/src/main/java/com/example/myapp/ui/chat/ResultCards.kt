@@ -229,8 +229,9 @@ fun AgentStepCard(content: String) {
     }
 
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 3.dp)
@@ -302,10 +303,10 @@ fun AgentStepCard(content: String) {
 }
 
 private fun agentToolLabel(tool: String): String = when (tool) {
-    "web_search" -> "🔍 联网搜索"
-    "fetch_url" -> "🌐 读取网页"
-    "calculator" -> "🧮 计算"
-    "read_document" -> "📄 读取文档"
+    "web_search" -> "联网搜索"
+    "fetch_url" -> "读取网页"
+    "calculator" -> "计算"
+    "read_document" -> "读取文档"
     "list_presets" -> "预设 · 列出"
     "create_preset" -> "预设 · 新建"
     "update_preset" -> "预设 · 修改"

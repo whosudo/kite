@@ -1745,6 +1745,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     modifier = Modifier
+                                        .widthIn(max = 180.dp)
                                         .clip(CircleShape)
                                         .clickable { showModelSearch = true }
                                         .background(MaterialTheme.colorScheme.primaryContainer)
@@ -1763,7 +1764,8 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 val nextMode = nextThinkingMode(activeSession.thinkingMode)
