@@ -153,18 +153,31 @@ class SendDecisionsTest {
 
     @Test
     fun autoTitle_blankText_attachmentFallback() {
-        // 注意：ifEmpty 只挡**真空串**，不挡空白串——"   " 会原样成为标题。
-        // 这是原实现的行为，这里钉住它（要改成 trim 属于行为变更，需先确认产品意图）。
+        // B1 后行为变更：空白串先被压成单空格再 trim，因此纯空白也走兜底。
+        // （旧实现是 ifEmpty 只挡真空串，"   " 会原样成为标题——那个行为更不合理）
         assertEquals("📎 附件", autoTitleFor("", messageCount = 2, currentTitle = "新对话"))
-        assertEquals("   ", autoTitleFor("   ", messageCount = 2, currentTitle = "新对话"))
+        assertEquals("📎 附件", autoTitleFor("   ", messageCount = 2, currentTitle = "新对话"))
+        assertEquals("📎 附件", autoTitleFor("\n\n", messageCount = 2, currentTitle = "新对话"))
     }
 
     @Test
-    fun autoTitle_truncatesTo20() {
-        val long = "一二三四五六七八九十" + "abcdefghij"   // 10 中文 + 10 英文 = 20
-        assertEquals(20, autoTitleFor(long, 2, "新对话")!!.length)
+    fun autoTitle_keepsFullText_noTwentyCharCut() {
+        // B1：不再硬截 20 字。旧实现 take(20) 会切出「write a long detaile」这种
+        // 半截词且不带省略号，看起来像 bug。现在存全量，显示层用 maxLines=1+Ellipsis。
+        val long = "一二三四五六七八九十" + "abcdefghij"   // 20 字符
+        assertEquals("刚好 20 字必须完整保留", long, autoTitleFor(long, 2, "新对话"))
         val longer = long + "END"
-        assertEquals(20, autoTitleFor(longer, 2, "新对话")!!.length)
+        assertEquals("超过 20 字也完整保留", longer, autoTitleFor(longer, 2, "新对话"))
+        // 用户报的真实案例
+        val real = "write a long detailed essay of about five hundred words about the sea"
+        assertEquals("真实长句不被切", real, autoTitleFor(real, 2, "新对话"))
+    }
+
+    @Test
+    fun autoTitle_flattensWhitespace() {
+        // 标题在侧边栏是单行显示，多行文本会让 maxLines=1 的省略位置很难看
+        assertEquals("第一行 第二行", autoTitleFor("第一行\n第二行", 2, "新对话"))
+        assertEquals("a b c", autoTitleFor("a\n\nb\r\n\tc", 2, "新对话"))
     }
 
     @Test

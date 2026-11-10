@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Palette
@@ -72,9 +73,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.myapp.AppConfig
+import com.example.myapp.PRESET_NAME_FULL
+import com.example.myapp.PRESET_NAME_HIDE
 import com.example.myapp.codeBlockPresets
 import com.example.myapp.sendButtonStyles
 import com.example.myapp.themePresets
+import com.example.myapp.ui.components.CalmSegmented
 import com.example.myapp.ui.components.SendButtonIcon
 
 // ═══════════════════════ 外观设置弹窗 ═══════════════════════
@@ -423,6 +427,44 @@ fun AppearanceSettingsDialog(
                                 )
                             }
                         }
+                    }
+                }
+
+                // ═══ 界面信息（预设名显示）═══
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Info, null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("界面信息", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text("预设名称过长时会挤掉旁边的信息，可按需要截断或隐藏",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+                        Spacer(Modifier.height(14.dp))
+
+                        PresetNameOption(
+                            title = "主界面顶栏",
+                            subtitle = "选「不显示」时顶栏只剩模型名与思考强度",
+                            value = appConfig.topBarPresetNameChars,
+                            onChange = { onConfigChange(appConfig.copy(topBarPresetNameChars = it)) }
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        PresetNameOption(
+                            title = "侧边栏会话",
+                            subtitle = "选「不显示」时只剩会话标题、消息数与摘要",
+                            value = appConfig.sidebarPresetNameChars,
+                            onChange = { onConfigChange(appConfig.copy(sidebarPresetNameChars = it)) }
+                        )
                     }
                 }
 
@@ -1067,3 +1109,43 @@ private fun ColorPickerDialog(
     }
 }
 
+
+// ═══════════════ 预设名显示档位 ═══════════════
+
+/**
+ * 预设名显示档位：不显示 / 前3字 / 前5字 / 前8字 / 全部。
+ *
+ * 用单个 Int 表达三种语义（见 `presetNameForDisplay`），
+ * 所以这里只需要一个下标映射，不需要「开关 + 字数」两套控件。
+ */
+private val PRESET_NAME_OPTIONS = listOf(
+    "不显示" to PRESET_NAME_HIDE,
+    "前3字" to 3,
+    "前5字" to 5,
+    "前8字" to 8,
+    "全部" to PRESET_NAME_FULL
+)
+
+@Composable
+private fun PresetNameOption(
+    title: String,
+    subtitle: String,
+    value: Int,
+    onChange: (Int) -> Unit
+) {
+    val selected = PRESET_NAME_OPTIONS.indexOfFirst { it.second == value }
+        // 旧配置里存了非档位值（例如手改 JSON 成 6）：退到「前5字」，不崩也不显示空选中
+        .let { if (it >= 0) it else 2 }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(title, fontSize = 14.sp)
+        Text(subtitle, fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
+        Spacer(Modifier.height(8.dp))
+        CalmSegmented(
+            options = PRESET_NAME_OPTIONS.map { it.first },
+            selectedIndex = selected,
+            onSelect = { onChange(PRESET_NAME_OPTIONS[it].second) },
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}

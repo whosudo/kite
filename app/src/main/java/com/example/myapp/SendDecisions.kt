@@ -74,12 +74,22 @@ fun shouldWarnVisionStripped(attachedFiles: List<AttachedFile>, meta: ModelMeta)
  * 2 条正好是"用户一条 + AI 占位一条"，即第一轮刚发出去的状态。
  * 超过 2 条说明用户已经聊过，此时不能把标题改成最新一句。
  *
- * 标题文本：用户输入取前 20 字；输入为空（纯附件）时用 "📎 附件" 兜底。
+ * 标题文本：**存全量**（只把换行/连续空白压成单个空格）。
+ *
+ * 早期这里是 `text.take(20)`，硬切 20 个字符且**不加省略号**，
+ * 于是侧边栏里会出现「write a long detaile」「ping test one two th」这种
+ * 半截词——看起来像被挤掉了，实际是存进 prefs 时就只有 20 字，永远长不回来。
+ * 现在不截：显示层用 `maxLines = 1 + TextOverflow.Ellipsis` 按实际宽度自适应，
+ * 窄屏自动省略、宽屏能看到更多，且用户重新打开时标题仍是完整的。
+ *
+ * 输入为空（纯附件）时用 "📎 附件" 兜底。
  */
 fun autoTitleFor(text: String, messageCount: Int, currentTitle: String): String? {
     if (messageCount > 2) return null
     if (currentTitle != "新对话") return null
-    return text.take(20).ifEmpty { "📎 附件" }
+    // 换行必须压掉：标题在侧边栏是单行显示，多行文本会让 maxLines=1 的省略位置很难看
+    val flattened = text.replace(Regex("\\s+"), " ").trim()
+    return flattened.ifEmpty { "📎 附件" }
 }
 
 /** 是否该生成本轮追问。会话开关与会话设置开关是**或**的关系（任一开即生成）。 */

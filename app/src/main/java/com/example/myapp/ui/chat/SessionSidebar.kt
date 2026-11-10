@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.myapp.ChatSession
 import com.example.myapp.formatTimeAgo
+import com.example.myapp.presetNameForDisplay
 import com.example.myapp.searchSessions
 // ═══════════════════════ 会话侧边栏 ═══════════════════════
 //
@@ -83,6 +84,8 @@ fun SessionSidebar(
     presetNames: Map<String, String>,
     sessions: List<ChatSession>,
     activeSessionId: String,
+    /** 预设名显示字数：0 = 不显示，-1 = 全部，N = 前 N 字。见 [presetNameForDisplay]。 */
+    presetNameMaxChars: Int = 5,
     onSessionClick: (String) -> Unit,
     onSessionLongClick: (String) -> Unit,
     onNewSession: () -> Unit,
@@ -240,6 +243,7 @@ fun SessionSidebar(
                             SessionItem(
                                 session = session,
                                 presetName = presetNames[session.presetId] ?: "",
+                                presetNameMaxChars = presetNameMaxChars,
                                 snippet = result.snippet,
                                 isActive = session.id == activeSessionId,
                                 isBatchMode = isBatchMode,
@@ -269,6 +273,7 @@ fun SessionSidebar(
                             SessionItem(
                                 session = session,
                                 presetName = presetNames[session.presetId] ?: "",
+                                presetNameMaxChars = presetNameMaxChars,
                                 snippet = result.snippet,
                                 isActive = session.id == activeSessionId,
                                 isBatchMode = isBatchMode,
@@ -376,6 +381,8 @@ private fun SectionHeader(
 private fun SessionItem(
     session: ChatSession,
     presetName: String,
+    /** 预设名显示字数：0 = 不显示，-1 = 全部，N = 前 N 字 */
+    presetNameMaxChars: Int = 5,
     // 搜索命中正文时的片段（标题命中或未搜索时为空串，不渲染额外行）
     snippet: String = "",
     isActive: Boolean,
@@ -482,9 +489,13 @@ private fun SessionItem(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (presetName.isNotEmpty()) {
+                        // 预设名按配置截断；空串（选了「不显示」）时整块不渲染，
+                        // 这一行只剩「N条消息 · 摘要」。
+                        // 之前不截断，长名会占掉 100+px，把摘要挤到只剩几十 px。
+                        val shownPreset = presetNameForDisplay(presetName, presetNameMaxChars)
+                        if (shownPreset.isNotEmpty()) {
                             Text(
-                                text = presetName,
+                                text = shownPreset,
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
                                 maxLines = 1,

@@ -340,8 +340,15 @@ data class ChatSessionDto(
     val thinkingMode: String? = null,
     val maxTokens: Int = 32768,
     val followupQuestions: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis(),
+    val createdAt: Long = 0L,
+    /**
+     * 默认 **0** 而不是 `System.currentTimeMillis()`。
+     *
+     * 早期写成 `System.currentTimeMillis()` 时，老 JSON 缺这个字段会让**所有**会话拿到
+     * 同一个「加载时刻」，于是侧边栏的 `updatedAt` 倒序退化成列表顺序（看起来永远不排）。
+     * 用 0 当哨兵，在 [toSession] 里回退到 `createdAt`。
+     */
+    val updatedAt: Long = 0L,
     val pinned: Boolean = false,
     val includeSystemTime: Boolean = true,
     val presetId: String = "",
@@ -366,7 +373,13 @@ fun ChatSessionDto.toSession() = ChatSession(
     temperature = temperature,
     thinkingMode = try { ThinkingMode.valueOf(thinkingMode ?: "OFF") } catch (_: Exception) { ThinkingMode.OFF },
     maxTokens = maxTokens, followupQuestions = followupQuestions,
-    createdAt = createdAt, updatedAt = updatedAt, pinned = pinned,
+    // createdAt 为 0 表示旧 JSON 根本没有时间戳：回退到「现在」而不是 1970，
+    // 否则会话会显示成「56 年前」。
+    createdAt = createdAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+    // updatedAt 为 0（旧 JSON 缺字段）：回退到 createdAt，
+    // 而不是取「加载时刻」——后者会让所有会话拿到同一个值，排序退化成列表顺序。
+    updatedAt = updatedAt.takeIf { it > 0L } ?: (createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()),
+    pinned = pinned,
     includeSystemTime = includeSystemTime,
     presetId = presetId,
     sessionSettings = sessionSettings ?: defaultSessionSettings

@@ -51,7 +51,21 @@ data class AppConfig(
     // AI 功能
     val autoTitle: Boolean = true,
     // 发送按钮图标样式（见 sendButtonStyles）
-    val sendButtonStyle: String = "arrow_up"
+    val sendButtonStyle: String = "arrow_up",
+    /**
+     * 主界面顶栏的预设名显示字数。0 = 不显示，-1 = 全部，N = 前 N 字。
+     *
+     * 与 [sidebarPresetNameChars] **刻意分开**：顶栏空间紧（模型 + 思考 + 预设三胶囊），
+     * 侧边栏能容下的长度不同，所以两处各自可调。
+     * 取 0 时顶栏只剩「模型名」与「思考强度」。
+     */
+    val topBarPresetNameChars: Int = 5,
+    /**
+     * 侧边栏会话行的预设名显示字数。0 = 不显示，-1 = 全部，N = 前 N 字。
+     *
+     * 取 0 时那一行只剩「N条消息 · 摘要」，即只保留标题相关信息。
+     */
+    val sidebarPresetNameChars: Int = 5
 )
 
 /** 可选发送按钮图标。[id] 持久化在 [AppConfig.sendButtonStyle] 里。 */

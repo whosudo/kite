@@ -350,4 +350,53 @@ class PresetAndSessionDtoTest {
         assertNull(parseCharaCardV2("{}"))                                    // 没有 data
         assertNull(parseCharaCardV2("""{"data":{}}"""))                       // 没有 name
     }
+
+    // ── updatedAt 缺失时的降级（侧边栏按它排序）──
+
+    /**
+     * 旧 JSON 缺 `updatedAt` 时，DTO 默认值是 **0**（哨兵），`toSession()` 回退到 `createdAt`。
+     *
+     * 曾经 DTO 的默认值写成 `System.currentTimeMillis()`：老数据缺字段时**所有**会话
+     * 都拿到同一个「加载时刻」，于是侧边栏的 updatedAt 倒序退化成列表顺序，
+     * 用户会觉得「刚聊过的会话怎么还在下面」。
+     */
+    @Test
+    fun toSession_missingUpdatedAt_fallsBackToCreatedAt() {
+        val dto = ChatSessionDto(id = "s1", title = "t", createdAt = 1_700_000_000_000L)
+        val session = dto.toSession()
+        assertEquals("缺 updatedAt 时应回退到 createdAt", 1_700_000_000_000L, session.updatedAt)
+    }
+
+    @Test
+    fun toSession_missingBothTimestamps_fallsBackToNow() {
+        val before = System.currentTimeMillis()
+        val session = ChatSessionDto(id = "s1", title = "t").toSession()
+        val after = System.currentTimeMillis()
+        // 不能是 0（否则会显示成 1970 年）
+        assertTrue("createdAt 不能是 0: ${session.createdAt}", session.createdAt >= before)
+        assertTrue("createdAt 不能超过现在", session.createdAt <= after)
+        assertEquals("updatedAt 应跟 createdAt 一致", session.createdAt, session.updatedAt)
+    }
+
+    @Test
+    fun toSession_presentTimestampsPreserved() {
+        val dto = ChatSessionDto(
+            id = "s1", title = "t",
+            createdAt = 1_600_000_000_000L, updatedAt = 1_700_000_000_000L
+        )
+        val session = dto.toSession()
+        assertEquals(1_600_000_000_000L, session.createdAt)
+        assertEquals(1_700_000_000_000L, session.updatedAt)
+    }
+
+    @Test
+    fun dtoRoundTrip_preservesTimestamps() {
+        val session = ChatSession(
+            id = "s1", title = "t",
+            createdAt = 1_600_000_000_000L, updatedAt = 1_700_000_000_000L
+        )
+        val back = session.toDto().toSession()
+        assertEquals(session.createdAt, back.createdAt)
+        assertEquals(session.updatedAt, back.updatedAt)
+    }
 }

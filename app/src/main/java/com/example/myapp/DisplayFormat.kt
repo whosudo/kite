@@ -86,6 +86,31 @@ fun compactContextLabel(tokens: Int): String {
 }
 
 /**
+ * 预设名显示档位：[presetNameMaxChars] 的取值语义。
+ *
+ * 用单个 Int 表达三种状态（不显示 / 截断 N 字 / 全部），
+ * 而不是「开关 + 字数」两个字段——后者会弄出「开关关了但字数还是 3」这种不一致组合。
+ */
+const val PRESET_NAME_HIDE = 0
+
+/** 显示全部，不截断。 */
+const val PRESET_NAME_FULL = -1
+
+/**
+ * 按配置渲染预设名。
+ *
+ * @param maxChars [PRESET_NAME_HIDE] 返回空串（调用方据此不渲染）；
+ *                 [PRESET_NAME_FULL] 或大于等于名字长度时原样返回；
+ *                 其余按字符数截断并补省略号
+ * @return 空串表示「不显示」
+ */
+fun presetNameForDisplay(name: String, maxChars: Int): String = when {
+    maxChars == PRESET_NAME_HIDE -> ""
+    maxChars == PRESET_NAME_FULL -> name.trim()
+    else -> ellipsizeLabel(name, maxChars)
+}
+
+/**
  * 把任意标签截到最多 [maxChars] 个字符，超出补省略号。
  *
  * 专门给顶栏的预设名称胶囊用：名字一长（如「代码审查专家」6 字、

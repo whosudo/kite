@@ -191,4 +191,41 @@ class DisplayFormatTest {
         assertEquals("Code…", ellipsizeLabel("Code Reviewer"))
         assertEquals("Kotl…", ellipsizeLabel("Kotlin 助手"))
     }
+
+    // ── presetNameForDisplay：档位语义（顶栏与侧边栏共用）──
+
+    @Test
+    fun presetName_hideReturnsEmpty() {
+        // 0 = 不显示：调用方拿到空串就不渲染整个胶囊
+        assertEquals("", presetNameForDisplay("代码审查专家", PRESET_NAME_HIDE))
+        assertEquals("", presetNameForDisplay("", PRESET_NAME_HIDE))
+    }
+
+    @Test
+    fun presetName_fullReturnsEverything() {
+        // -1 = 全部：不截断
+        val long = "一个非常非常长的角色预设名称用来测试全部显示"
+        assertEquals(long, presetNameForDisplay(long, PRESET_NAME_FULL))
+        assertEquals("短名", presetNameForDisplay("短名", PRESET_NAME_FULL))
+        // 全部显示也要 trim（配置里留了空格不该带出来）
+        assertEquals("代码审查专家", presetNameForDisplay("  代码审查专家  ", PRESET_NAME_FULL))
+    }
+
+    @Test
+    fun presetName_truncatesToConfiguredLength() {
+        assertEquals("代码审…", presetNameForDisplay("代码审查专家", 3))
+        assertEquals("代码审查专…", presetNameForDisplay("代码审查专家", 5))
+        assertEquals("代码审查专家", presetNameForDisplay("代码审查专家", 8))
+        // 名字比限制短：不补省略号
+        assertEquals("角色", presetNameForDisplay("角色", 5))
+        // 默认档位 5 字：与 AppConfig 的默认值保持一致
+        assertEquals("代码审查专…", presetNameForDisplay("代码审查专家", 5))
+    }
+
+    @Test
+    fun presetName_emojiNotSplit() {
+        // 按 code point 截，不会把 emoji 的代理对切成半个字符
+        val out = presetNameForDisplay("😀😀😀😀😀😀", 3)
+        assertEquals("😀😀😀…", out)
+    }
 }

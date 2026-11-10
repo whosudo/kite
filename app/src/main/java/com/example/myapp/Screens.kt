@@ -1105,6 +1105,11 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
 
         isStreaming = true
         val sessionId = session.id
+        // 重新生成也算一次「活动」：不更新 updatedAt 的话，侧边栏不会把它排到前面
+        //（侧边栏按 updatedAt 倒序，用户会以为「刚聊过的会话沉到下面了」）。
+        // sendMessage 在发请求前就更新（Screens.kt 的 session.updatedAt），这里保持一致。
+        session.updatedAt = System.currentTimeMillis()
+        saveAll()
 
         streamingJob = vm.launchStreaming {
             try {
@@ -1666,6 +1671,7 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                     presetNames = presetNames,
                     sessions = sessions,
                     activeSessionId = activeSessionId,
+                    presetNameMaxChars = appConfig.sidebarPresetNameChars,
                     onSessionClick = { id ->
                         if (isBatchMode) {
                             batchDeleteIds = if (batchDeleteIds.contains(id))
@@ -1875,21 +1881,22 @@ fun ChatScreen(prefs: SharedPreferences, appConfig: AppConfig, onAppConfigChange
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 )
                                 val presetName = presetById[activeSession.presetId]?.name ?: "角色"
-                                Text(
-                                    // 最多 4 字 + 省略号：名字一长（如「代码审查专家」）会把
-                                    // 同一 FlowRow 里的「思考X」与模型胶囊挤开，甚至整体溢出。
-                                    text = ellipsizeLabel(presetName, maxChars = 4),
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { showPresetSelector = true }
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                                        .padding(horizontal = 9.dp, vertical = 3.dp)
-                                )
-                                // Agent 开关已移到输入栏（与文件/图片/联网搜索同列），
-                                // 顶栏只留模型、思考、角色三个胶囊，不再挤。
+                                // 按配置渲染：0 = 不显示（此时顶栏只剩模型名 + 思考强度），
+                                // -1 = 全部，N = 前 N 字。与侧边栏的配置刻意分开。
+                                val shownPreset = presetNameForDisplay(presetName, appConfig.topBarPresetNameChars)
+                                if (shownPreset.isNotEmpty()) {
+                                    Text(
+                                        text = shownPreset,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { showPresetSelector = true }
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
                             }
                         }
                     },
