@@ -88,4 +88,3 @@ docs/                                 # bug-audit 记录与审计手册
 ## 说明
 
 - 会话与配置保存在本机 SharedPreferences，不上传任何服务器
-- 详细协作约定、架构说明与已知坑见 [`AGENTS.md`](AGENTS.md)

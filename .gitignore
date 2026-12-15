@@ -36,3 +36,6 @@ local.properties.winbak
 tools/gen_seed_live.py
 tools/_probe_api*.sh
 tools/_smoke*
+
+# 协作/AI 约定文档，不入库
+AGENTS.md
