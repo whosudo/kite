@@ -48,7 +48,7 @@ android {
             val ksKeyPassword = providers.gradleProperty("KITE_KEY_PASSWORD").orNull
                 ?: System.getenv("KITE_KEY_PASSWORD")
             if (ksPath != null && ksStorePassword != null && ksAlias != null && ksKeyPassword != null) {
-                storeFile = file(ksPath)
+                storeFile = rootProject.file(ksPath)
                 storePassword = ksStorePassword
                 keyAlias = ksAlias
                 keyPassword = ksKeyPassword
