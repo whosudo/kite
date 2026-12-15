@@ -46,8 +46,21 @@ jobs:
           # PR 只读缓存，避免 fork 分支写爆缓存配额
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
-      # release 构建自带 R8 + 资源压缩；keystore 在库内，签名开箱即用（见 AGENTS.md §7.7）
+      # 签名材料来自 GitHub Secrets，运行时解码到 app/release.keystore（不入库，见 AGENTS.md §7.7）
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > app/release.keystore
+          fi
+
       - name: detekt + JVM 单测 + assembleRelease（对应本地 wsl_check.sh）
+        env:
+          KITE_KEYSTORE_FILE: app/release.keystore
+          KITE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KITE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KITE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew detekt testDebugUnitTest assembleRelease --console=plain
 
       - name: Upload app-release.apk

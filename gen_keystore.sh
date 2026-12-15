@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 set -e
-export JAVA_HOME=/home/sugar/jdk17
-export PATH="$JAVA_HOME/bin:$PATH"
-cd /mnt/e/1mycode/Myapp/app
-if [ -f release.keystore ]; then
-  echo "KEYSTORE EXISTS"
+# 生成签名用 keystore。密码从环境变量读取，绝不写死在仓库里。
+: "${KITE_STORE_PASSWORD:?请先设置 KITE_STORE_PASSWORD}"
+: "${KITE_KEY_ALIAS:=kite}"
+: "${KITE_KEY_PASSWORD:=$KITE_STORE_PASSWORD}"
+KEYSTORE_FILE="${KITE_KEYSTORE_FILE:-app/release.keystore}"
+if [ -f "$KEYSTORE_FILE" ]; then
+  echo "KEYSTORE EXISTS: $KEYSTORE_FILE"
 else
-  keytool -genkeypair -v -keystore release.keystore -alias myapp \
+  keytool -genkeypair -v -keystore "$KEYSTORE_FILE" -alias "$KITE_KEY_ALIAS" \
     -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass ***REMOVED*** -keypass ***REMOVED*** \
-    -dname "CN=MyApp, OU=Personal, O=Personal, L=City, ST=State, C=CN"
-  echo "KEYSTORE CREATED"
+    -storepass "$KITE_STORE_PASSWORD" -keypass "$KITE_KEY_PASSWORD" \
+    -dname "CN=Kite, OU=Personal, O=Personal, L=City, ST=State, C=CN"
+  echo "KEYSTORE CREATED: $KEYSTORE_FILE"
 fi
-ls -la release.keystore
+ls -la "$KEYSTORE_FILE"

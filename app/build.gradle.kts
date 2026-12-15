@@ -35,18 +35,33 @@ android {
         resourceConfigurations += listOf("zh", "en")
     }
 
+    // 签名信息来自本机 ~/.gradle/gradle.properties 或环境变量，绝不入库。
+    // 未配置时跳过 release 签名（产物为未签名 APK，仍可构建）。
     signingConfigs {
         create("release") {
-            storeFile = file("release.keystore")
-            storePassword = "***REMOVED***"
-            keyAlias = "myapp"
-            keyPassword = "***REMOVED***"
+            val ksPath = providers.gradleProperty("KITE_KEYSTORE_FILE").orNull
+                ?: System.getenv("KITE_KEYSTORE_FILE")
+            val ksStorePassword = providers.gradleProperty("KITE_STORE_PASSWORD").orNull
+                ?: System.getenv("KITE_STORE_PASSWORD")
+            val ksAlias = providers.gradleProperty("KITE_KEY_ALIAS").orNull
+                ?: System.getenv("KITE_KEY_ALIAS")
+            val ksKeyPassword = providers.gradleProperty("KITE_KEY_PASSWORD").orNull
+                ?: System.getenv("KITE_KEY_PASSWORD")
+            if (ksPath != null && ksStorePassword != null && ksAlias != null && ksKeyPassword != null) {
+                storeFile = file(ksPath)
+                storePassword = ksStorePassword
+                keyAlias = ksAlias
+                keyPassword = ksKeyPassword
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            val releaseSigning = signingConfigs.getByName("release")
+            if (releaseSigning.storeFile != null) {
+                signingConfig = releaseSigning
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

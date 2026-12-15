@@ -28,6 +28,8 @@ local.properties.winbak
 /screenshots/
 
 *.apk
+*.keystore
+*.jks
 .env
 
 # 联调临时脚本（含真实密钥，绝不入库）
